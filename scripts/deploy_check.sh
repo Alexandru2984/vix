@@ -23,16 +23,20 @@ curl -fsS "http://${APP_HOST}:${APP_PORT}/ready"
 echo
 
 echo "local html:"
-curl -fsSI "http://${APP_HOST}:${APP_PORT}/" | sed -n '1,8p'
-if ! curl -fsSI "http://${APP_HOST}:${APP_PORT}/" | grep -qi "x-content-type-options: nosniff"; then
+local_headers="$(curl -fsSI "http://${APP_HOST}:${APP_PORT}/")"
+sed -n '1,8p' <<<"${local_headers}"
+if ! grep -qi "x-content-type-options: nosniff" <<<"${local_headers}"; then
   echo "local security header check failed; running service may not have the hardened build deployed yet" >&2
 fi
 
 echo "local metrics:"
-if ! curl -fsS "http://${APP_HOST}:${APP_PORT}/metrics" | sed -n '1,12p'; then
+local_metrics="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/metrics" || true)"
+if [[ -z "${local_metrics}" ]]; then
   echo "local metrics check failed; the running service may not have the new /metrics build deployed yet" >&2
+else
+  sed -n '1,12p' <<<"${local_metrics}"
 fi
-if ! curl -fsS "http://${APP_HOST}:${APP_PORT}/metrics" | grep -q "vix_arena_postgres_enabled"; then
+if ! grep -q "vix_arena_postgres_enabled" <<<"${local_metrics}"; then
   echo "local postgres metrics check failed; running service may not have the PostgreSQL build deployed yet" >&2
 fi
 echo
@@ -44,6 +48,8 @@ fi
 echo
 
 echo "public html:"
-if ! curl -fsSI "${PUBLIC_URL}/" | sed -n '1,12p'; then
+if public_headers="$(curl -fsSI "${PUBLIC_URL}/")"; then
+  sed -n '1,12p' <<<"${public_headers}"
+else
   echo "public html check failed; Cloudflare or public routing may be blocking non-browser requests" >&2
 fi

@@ -127,16 +127,19 @@ for _ in {1..60}; do
   sleep 0.5
 done
 
-curl -fsS "http://${APP_HOST}:${APP_PORT}/health" | grep -q '"status":"ok"'
-curl -fsS "http://${APP_HOST}:${APP_PORT}/api/state" | grep -q '"hazards"'
+health_body="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/health")"
+state_body="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/api/state")"
+grep -q '"status":"ok"' <<<"${health_body}"
+grep -q '"hazards"' <<<"${state_body}"
 
-if ! ss -ltn "sport = :${APP_PORT}" | grep -q "${APP_HOST}:${APP_PORT}"; then
+listen_state="$(ss -ltn "sport = :${APP_PORT}")"
+if ! grep -q "${APP_HOST}:${APP_PORT}" <<<"${listen_state}"; then
   echo "service is not listening on ${APP_HOST}:${APP_PORT}" >&2
-  ss -ltn "sport = :${APP_PORT}" >&2 || true
+  printf '%s\n' "${listen_state}" >&2
   exit 1
 fi
 
-if [[ "${APP_HOST}" == "127.0.0.1" ]] && ss -ltn "sport = :${APP_PORT}" | grep -q "0.0.0.0:${APP_PORT}"; then
+if [[ "${APP_HOST}" == "127.0.0.1" ]] && grep -q "0.0.0.0:${APP_PORT}" <<<"${listen_state}"; then
   echo "service is unexpectedly listening on 0.0.0.0:${APP_PORT}" >&2
   exit 1
 fi
@@ -145,7 +148,8 @@ domain="${PUBLIC_URL#https://}"
 domain="${domain#http://}"
 domain="${domain%%/*}"
 if [[ -n "${domain}" ]]; then
-  curl -fsS --resolve "${domain}:443:127.0.0.1" --max-time 8 "https://${domain}/health" | grep -q '"status":"ok"'
+  origin_health="$(curl -fsS --resolve "${domain}:443:127.0.0.1" --max-time 8 "https://${domain}/health")"
+  grep -q '"status":"ok"' <<<"${origin_health}"
 fi
 
 if command -v node >/dev/null 2>&1 && [[ -d node_modules/ws ]]; then

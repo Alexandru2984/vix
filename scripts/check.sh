@@ -62,25 +62,37 @@ for _ in {1..60}; do
   sleep 0.1
 done
 
-curl -fsS "http://${APP_HOST}:${APP_PORT}/health" | grep -q '"status":"ok"'
-curl -fsS "http://${APP_HOST}:${APP_PORT}/ready" | grep -q '"ready":true'
-curl -fsS "http://${APP_HOST}:${APP_PORT}/api/state" | grep -q '"service":"vix-arena"'
-curl -fsS "http://${APP_HOST}:${APP_PORT}/api/stats" | grep -q '"tickRateTarget"'
-curl -fsS "http://${APP_HOST}:${APP_PORT}/api/rooms" | grep -q '"rooms"'
-curl -fsS "http://${APP_HOST}:${APP_PORT}/api/leaderboard" | grep -q '"entries"'
-curl -fsS "http://${APP_HOST}:${APP_PORT}/api/matches" | grep -q '"matches"'
-curl -fsS "http://${APP_HOST}:${APP_PORT}/metrics" | grep -q "vix_arena_up 1"
-curl -fsS "http://${APP_HOST}:${APP_PORT}/metrics" | grep -q "vix_arena_leaderboard_entries"
-curl -fsS "http://${APP_HOST}:${APP_PORT}/metrics" | grep -q "vix_arena_postgres_enabled"
-curl -fsS "http://${APP_HOST}:${APP_PORT}/metrics" | grep -q "vix_arena_ws_rejected_connections_total"
-curl -fsS "http://${APP_HOST}:${APP_PORT}/metrics" | grep -q "vix_arena_ws_protocol_violations_total"
-curl -fsS "http://${APP_HOST}:${APP_PORT}/metrics" | grep -q "vix_arena_http_responses_total"
-curl -fsSI "http://${APP_HOST}:${APP_PORT}/" | grep -q "200 OK"
-curl -fsSI "http://${APP_HOST}:${APP_PORT}/" | grep -qi "x-content-type-options: nosniff"
-curl -fsSI "http://${APP_HOST}:${APP_PORT}/" | grep -qi "content-security-policy:"
-curl -fsSI "http://${APP_HOST}:${APP_PORT}/" | grep -qi "x-frame-options: DENY"
-curl -fsSI "http://${APP_HOST}:${APP_PORT}/docs" | grep -q "200 OK"
-curl -fsSI "http://${APP_HOST}:${APP_PORT}/stats" | grep -q "200 OK"
+health_body="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/health")"
+ready_body="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/ready")"
+state_body="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/api/state")"
+stats_body="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/api/stats")"
+rooms_body="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/api/rooms")"
+leaderboard_body="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/api/leaderboard")"
+matches_body="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/api/matches")"
+metrics_body="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/metrics")"
+root_headers="$(curl -fsSI "http://${APP_HOST}:${APP_PORT}/")"
+docs_headers="$(curl -fsSI "http://${APP_HOST}:${APP_PORT}/docs")"
+stats_headers="$(curl -fsSI "http://${APP_HOST}:${APP_PORT}/stats")"
+
+grep -q '"status":"ok"' <<<"${health_body}"
+grep -q '"ready":true' <<<"${ready_body}"
+grep -q '"service":"vix-arena"' <<<"${state_body}"
+grep -q '"tickRateTarget"' <<<"${stats_body}"
+grep -q '"rooms"' <<<"${rooms_body}"
+grep -q '"entries"' <<<"${leaderboard_body}"
+grep -q '"matches"' <<<"${matches_body}"
+grep -q "vix_arena_up 1" <<<"${metrics_body}"
+grep -q "vix_arena_leaderboard_entries" <<<"${metrics_body}"
+grep -q "vix_arena_postgres_enabled" <<<"${metrics_body}"
+grep -q "vix_arena_ws_rejected_connections_total" <<<"${metrics_body}"
+grep -q "vix_arena_ws_protocol_violations_total" <<<"${metrics_body}"
+grep -q "vix_arena_http_responses_total" <<<"${metrics_body}"
+grep -q "200 OK" <<<"${root_headers}"
+grep -qi "x-content-type-options: nosniff" <<<"${root_headers}"
+grep -qi "content-security-policy:" <<<"${root_headers}"
+grep -qi "x-frame-options: DENY" <<<"${root_headers}"
+grep -q "200 OK" <<<"${docs_headers}"
+grep -q "200 OK" <<<"${stats_headers}"
 bad_origin_status="$(
   curl -sS -o /dev/null -w "%{http_code}" \
     --max-time 2 \
