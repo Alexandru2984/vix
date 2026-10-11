@@ -279,7 +279,7 @@ Fix:
 - Nginx restricts `/metrics` and `/ready` to localhost
 - Nginx uses HSTS and security headers
 - Cloudflare real IP configuration exists globally
-- systemd hardening exposure score: `1.6 OK`
+- systemd hardening exposure score: `1.3 OK`
 - no Git commit/push automation is performed by the app scripts
 
 ## Checks Run
@@ -325,10 +325,51 @@ Results:
 - Public `/health`, `/api/state`, `/api/stats`, `/api/rooms`, `/api/leaderboard`, and `/api/matches` are intentionally unauthenticated. They expose sanitized game/runtime metadata only, but they remain scrapeable public endpoints.
 - Benchmark profile can significantly relax limits for allowlisted IPs. It should stay disabled except during controlled tests.
 - `/api/stats` exposes operational counters. This is useful for the public demo, but a stricter production posture could move detailed stats behind localhost/Nginx-only access and keep a smaller public stats payload.
-- CSP still allows inline styles because the current frontend uses stylesheet-driven UI plus some browser defaults. A stricter future version could remove `style-src 'unsafe-inline'`.
+- CSP still allows inline styles because the current frontend uses
+  stylesheet-driven UI plus some browser defaults. The configured
+  analytics/Cloudflare origins also remain allowed until the associated
+  telemetry is retired.
 - There is no authentication model; private rooms are invite-by-link room codes, not access-controlled rooms.
-- No WAF-level per-route Nginx `limit_req` is configured for Vix. The app has internal rate limiting, and Cloudflare is in front, but Nginx-side limits could add another layer for `/api/*`.
+- Independent integrity/health alert delivery has not yet been installed and
+  synthetically tested; journald and access logs alone are evidence, not
+  detection.
+
+## Production isolation rollout — 2026-10-11
+
+- Commits `0952c32`, `f34c428`, `7b2b06a`, `82d9744`, `cc7fa1a`, `4511c63`
+  and `6f81ced` patch the high-severity `ws` advisory, make probes pipefail
+  safe, split migration/runtime database behavior, eliminate the Ubuntu
+  `libpqxx 7.10` clean-exit double-free, and add immutable deployment,
+  least-privilege database, Nginx and incident-response contracts.
+- Production runs release `6f81ceddc288-20261011T070453Z` from root-owned
+  `/opt/vix-arena/releases`. The dedicated non-login `vixarena` process has
+  zero effective capabilities, cannot see the checkout or write its release,
+  is restricted to localhost networking and scores `1.3 OK`. A clean restart
+  produced no warning-level journal entries.
+- `vix_arena_migrate` owns the database and all five table/sequence relations.
+  `vix_arena_app` can select and insert game records but cannot update, delete,
+  write `schema_migrations` or perform DDL. `vix_arena_backup` can only read.
+  The legacy `micu` role has no connect/schema/table access, no memberships, no
+  owned database and no longer has PostgreSQL `CREATEDB`; its explicit host
+  sudo exception was not changed.
+- The public site and WebSocket passed; bad and missing WebSocket origins return
+  `403`, public metrics return `403`, direct-origin HTTPS returns `403`, TRACE
+  returns `405`, and five consecutive public requests returned `200`. Nginx now
+  overwrites forwarding headers and enforces per-client request/connection
+  limits behind the fail-closed Cloudflare peer allowlist.
+- A read-only backup identity produced a mode-`0600` custom dump and checksum.
+  The checksum and isolated restore passed with schema version `2`, zero matches
+  and zero player rows; the scratch database was removed. The daily backup
+  timer is active.
+- Legacy dotenv/benchmark backups, JSON state and binary backups were moved
+  without deletion into the root-only rollback directory after the state
+  manifest matched `/var/lib/vix-arena` byte-for-byte. Rollback copy:
+  `/home/micu/backups/service-migrations/vix-arena-20261011T070040Z`.
 
 ## Current Security Posture
 
-VixArena is appropriate as a public multiplayer demo behind Cloudflare and Nginx with the current controls. The largest practical risks are abuse/load management and public observability exposure, not obvious code execution, SQL injection, XSS, or secret leakage.
+VixArena is isolated as a public multiplayer demo behind Cloudflare and Nginx.
+The largest remaining practical risks are independent detection/alerting,
+provider/governance evidence, abuse/load management and intentionally public
+observability, rather than an identified code-execution, SQL-injection, XSS or
+cross-project secret path.
