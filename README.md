@@ -138,7 +138,7 @@ WS_PORT=18081
 PUBLIC_URL=https://vix.micutu.com
 ALLOWED_ORIGINS=https://vix.micutu.com,http://127.0.0.1:18080,http://localhost:18080
 ALLOW_MISSING_ORIGIN=false
-DATA_DIR=/home/micu/vix/data
+DATA_DIR=./data
 DATABASE_URL=postgresql:///vix_arena
 RUN_DATABASE_MIGRATIONS=true
 MAX_PLAYERS_PER_ROOM=64
@@ -167,6 +167,10 @@ before starting the service, then sets `RUN_DATABASE_MIGRATIONS=false` for the
 non-owner runtime role. With automatic migrations disabled, startup verifies
 the existing schema before enabling PostgreSQL persistence.
 The `MAX_CONNECTIONS_PER_IP`, `MAX_ACTIVE_ROOMS`, `WS_MESSAGE_*`, `MAX_INVALID_MESSAGES_PER_CONNECTION`, and `HTTP_RATE_LIMIT_*` values are runtime safety limits. Private rooms are capped globally by `MAX_ACTIVE_ROOMS` and empty private rooms are pruned after the last player leaves. `BENCHMARK_SOURCE_IPS` is a comma-separated allowlist of trusted benchmark IPs that receive the higher `BENCHMARK_*` limits while normal visitors keep the production defaults.
+
+Production uses `DATA_DIR=/var/lib/vix-arena`; see
+[docs/operations.md](docs/operations.md) for identities, releases, backups and
+rollback.
 
 Benchmark profile for source IP `81.181.166.237`:
 

@@ -6,6 +6,7 @@ BRANCH="${VIX_DEPLOY_BRANCH:-main}"
 SERVICE="${VIX_SERVICE:-vix-arena.service}"
 RUN_CI="${VIX_RUN_CI_ON_DEPLOY:-true}"
 LOCK_FILE="${VIX_DEPLOY_LOCK:-/tmp/vix-arena-deploy.lock}"
+RELEASE_ROOT="${VIX_RELEASE_ROOT:-/opt/vix-arena}"
 
 cd "${ROOT_DIR}"
 
@@ -27,21 +28,12 @@ require_cmd() {
   fi
 }
 
-require_cmd git
-require_cmd cmake
-require_cmd curl
-require_cmd sudo
-require_cmd systemctl
-require_cmd nginx
-require_cmd ss
+for command in git cmake curl sudo systemctl nginx ss sha256sum; do
+  require_cmd "${command}"
+done
 
 if ! sudo -n true >/dev/null 2>&1; then
-  echo "passwordless sudo is required for systemctl/nginx checks" >&2
-  exit 1
-fi
-
-if [[ ! -f .env ]]; then
-  echo "missing ${ROOT_DIR}/.env" >&2
+  echo "passwordless sudo is required for the controlled release switch" >&2
   exit 1
 fi
 
@@ -51,144 +43,97 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
-echo "deploy: fetching origin/${BRANCH}"
-git fetch --prune origin "${BRANCH}"
-
 current_branch="$(git branch --show-current)"
 if [[ "${current_branch}" != "${BRANCH}" ]]; then
-  git checkout "${BRANCH}"
+  echo "refusing deploy from branch ${current_branch}; expected ${BRANCH}" >&2
+  exit 1
 fi
 
+echo "deploy: fetching origin/${BRANCH}"
+git fetch --prune origin "${BRANCH}"
 git pull --ff-only origin "${BRANCH}"
-
-set -a
-# shellcheck disable=SC1091
-source .env
-set +a
-
-APP_HOST="${APP_HOST:-127.0.0.1}"
-APP_PORT="${APP_PORT:-18080}"
-PUBLIC_URL="${PUBLIC_URL:-https://vix.micutu.com}"
-BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
-BUILD_TYPE="${BUILD_TYPE:-Release}"
-binary="${BUILD_DIR}/vix-arena"
-backup_dir="${ROOT_DIR}/.deploy-backups"
-backup_binary=""
-restart_attempted=false
-deploy_ok=false
-
-mkdir -p "${backup_dir}"
-if [[ -x "${binary}" ]]; then
-  backup_binary="${backup_dir}/vix-arena-$(date -u +%Y%m%d%H%M%S)"
-  cp -p "${binary}" "${backup_binary}"
-fi
-
-rollback() {
-  if [[ "${deploy_ok}" == "true" || "${restart_attempted}" != "true" || -z "${backup_binary}" || ! -x "${backup_binary}" ]]; then
-    return
-  fi
-
-  echo "deploy failed after restart; restoring previous binary" >&2
-  cp -p "${backup_binary}" "${binary}"
-  sudo -n systemctl restart "${SERVICE}" || true
-}
-trap rollback EXIT
 
 if [[ "${RUN_CI}" == "true" ]]; then
   echo "deploy: running full VPS CI"
-  if [[ -f package-lock.json ]]; then
-    require_cmd npm
-    npm ci
-  fi
-  BUILD_DIR="${BUILD_DIR}" BUILD_TYPE="${BUILD_TYPE}" ./scripts/ci.sh
+  npm ci
+  ./scripts/ci.sh
 else
-  echo "deploy: building release binary"
-  BUILD_DIR="${BUILD_DIR}" BUILD_TYPE="${BUILD_TYPE}" ./scripts/build.sh
-  ctest --test-dir "${BUILD_DIR}" --output-on-failure
+  echo "deploy: building and running the unit/smoke gate"
+  ./scripts/check.sh
+  ./scripts/security_audit.sh
+  npm audit --audit-level=low
 fi
 
+binary="${ROOT_DIR}/build/vix-arena"
 if [[ ! -x "${binary}" ]]; then
   echo "missing deploy binary: ${binary}" >&2
   exit 1
 fi
+if ldd "${binary}" | grep -q 'libpqxx'; then
+  echo "refusing dynamically linked libpqxx build" >&2
+  exit 1
+fi
 
-echo "deploy: validating nginx config"
-sudo -n nginx -t
+release_sha="$(git rev-parse --verify 'HEAD^{commit}')"
+release_id="${release_sha:0:12}-$(date -u +%Y%m%dT%H%M%SZ)"
+if [[ ! "${release_id}" =~ ^[0-9a-f]{12}-[0-9]{8}T[0-9]{6}Z$ ]]; then
+  echo "invalid release identifier" >&2
+  exit 1
+fi
+release="${RELEASE_ROOT}/releases/${release_id}"
+previous="$(readlink -f "${RELEASE_ROOT}/current" 2>/dev/null || true)"
+switched=false
+deploy_ok=false
 
-echo "deploy: restarting ${SERVICE}"
-sudo -n systemctl daemon-reload
-sudo -n systemctl restart "${SERVICE}"
-restart_attempted=true
+rollback() {
+  if [[ "${deploy_ok}" == "true" || "${switched}" != "true" || -z "${previous}" || ! -d "${previous}" ]]; then
+    return
+  fi
+  echo "deploy failed after release switch; restoring ${previous}" >&2
+  sudo ln -s "${previous}" "${RELEASE_ROOT}/.rollback-${release_id}"
+  sudo mv -Tf "${RELEASE_ROOT}/.rollback-${release_id}" "${RELEASE_ROOT}/current"
+  sudo systemctl restart "${SERVICE}" || true
+}
+trap rollback EXIT
 
-for _ in {1..60}; do
-  if curl -fsS "http://${APP_HOST}:${APP_PORT}/health" >/dev/null 2>&1; then
+sudo test ! -e "${release}"
+sudo install -d -o root -g root -m 0755 "${RELEASE_ROOT}" "${RELEASE_ROOT}/releases" "${release}"
+sudo install -o root -g root -m 0755 "${binary}" "${release}/vix-arena"
+sudo cp -a "${ROOT_DIR}/public" "${ROOT_DIR}/migrations" "${release}/"
+sudo install -d -o root -g root -m 0755 "${release}/scripts"
+sudo install -o root -g root -m 0755 \
+  "${ROOT_DIR}/scripts/backup_postgres.sh" \
+  "${ROOT_DIR}/scripts/verify_postgres_backup.sh" \
+  "${ROOT_DIR}/scripts/smoke_production.sh" \
+  "${release}/scripts/"
+sudo chown -R root:root "${release}"
+sudo find "${release}" -type d -exec chmod 0755 {} +
+sudo find "${release}" -type f -exec chmod 0644 {} +
+sudo chmod 0755 "${release}/vix-arena" "${release}/scripts/"*.sh
+sudo bash -c 'cd "$1" && find . -type f ! -name .release-manifest.sha256 -print0 | sort -z | xargs -0 sha256sum > .release-manifest.sha256' -- "${release}"
+sudo chmod 0444 "${release}/.release-manifest.sha256"
+
+echo "deploy: migrating database with owner role"
+sudo systemctl reset-failed "vix-arena-migrate@${release_id}.service" >/dev/null 2>&1 || true
+sudo systemctl start "vix-arena-migrate@${release_id}.service"
+
+sudo ln -s "${release}" "${RELEASE_ROOT}/.next-${release_id}"
+sudo mv -Tf "${RELEASE_ROOT}/.next-${release_id}" "${RELEASE_ROOT}/current"
+switched=true
+
+echo "deploy: validating nginx and restarting ${SERVICE}"
+sudo nginx -t
+sudo systemctl daemon-reload
+sudo systemctl restart "${SERVICE}"
+
+for _ in {1..80}; do
+  if curl -fsS "http://127.0.0.1:18080/ready" >/dev/null 2>&1; then
     break
   fi
-  sleep 0.5
+  sleep 0.25
 done
 
-health_body="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/health")"
-state_body="$(curl -fsS "http://${APP_HOST}:${APP_PORT}/api/state")"
-grep -q '"status":"ok"' <<<"${health_body}"
-grep -q '"hazards"' <<<"${state_body}"
-
-listen_state="$(ss -ltn "sport = :${APP_PORT}")"
-if ! grep -q "${APP_HOST}:${APP_PORT}" <<<"${listen_state}"; then
-  echo "service is not listening on ${APP_HOST}:${APP_PORT}" >&2
-  printf '%s\n' "${listen_state}" >&2
-  exit 1
-fi
-
-if [[ "${APP_HOST}" == "127.0.0.1" ]] && grep -q "0.0.0.0:${APP_PORT}" <<<"${listen_state}"; then
-  echo "service is unexpectedly listening on 0.0.0.0:${APP_PORT}" >&2
-  exit 1
-fi
-
-domain="${PUBLIC_URL#https://}"
-domain="${domain#http://}"
-domain="${domain%%/*}"
-if [[ -n "${domain}" ]]; then
-  origin_health="$(curl -fsS --resolve "${domain}:443:127.0.0.1" --max-time 8 "https://${domain}/health")"
-  grep -q '"status":"ok"' <<<"${origin_health}"
-fi
-
-if command -v node >/dev/null 2>&1 && [[ -d node_modules/ws ]]; then
-  node <<'NODE'
-const WebSocket = require("ws");
-const publicUrl = process.env.PUBLIC_URL || "https://vix.micutu.com";
-const domain = new URL(publicUrl).hostname;
-const ws = new WebSocket("wss://127.0.0.1/ws", {
-  rejectUnauthorized: false,
-  servername: domain,
-  headers: { Host: domain, Origin: publicUrl }
-});
-const finish = (code, message) => {
-  if (message) console.log(message);
-  try { ws.close(); } catch {}
-  process.exit(code);
-};
-ws.on("open", () => {
-  ws.send(JSON.stringify({
-    type: "join",
-    name: "DeployCheck",
-    room: "deploy-check",
-    protocolVersion: 2,
-    supports: ["snapshot_delta"]
-  }));
-});
-ws.on("message", (data) => {
-  const msg = JSON.parse(data);
-  if (msg.type === "snapshot" && Array.isArray(msg.hazards) && msg.hazards.length > 0) {
-    finish(0, `wss check ok: hazards=${msg.hazards.length}`);
-  }
-});
-ws.on("error", (error) => finish(1, `wss check failed: ${error.message}`));
-setTimeout(() => finish(1, "wss check timed out"), 5000);
-NODE
-else
-  echo "deploy: skipping WSS check because node/ws is unavailable"
-fi
-
-sudo -n systemctl --no-pager --plain status "${SERVICE}" | sed -n '1,14p'
+./scripts/smoke_production.sh
+sudo systemctl --no-pager --plain status "${SERVICE}" | sed -n '1,16p'
 deploy_ok=true
-echo "deploy ok: ${SERVICE} running on ${APP_HOST}:${APP_PORT}"
+echo "release=${release_id} status=healthy"

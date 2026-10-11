@@ -5,11 +5,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=micu
-Group=micu
-WorkingDirectory=/home/micu/vix
-EnvironmentFile=/home/micu/vix/.env
-ExecStart=/home/micu/vix/build/vix-arena
+User=vixarena
+Group=vixarena
+WorkingDirectory=/opt/vix-arena/current
+EnvironmentFile=/etc/vix-arena/app.env
+ExecStartPre=/usr/bin/test -x /opt/vix-arena/current/vix-arena
+ExecStart=/opt/vix-arena/current/vix-arena
 Restart=on-failure
 RestartSec=3
 
@@ -17,8 +18,12 @@ NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
-ProtectHome=read-only
-ReadWritePaths=/home/micu/vix/data
+ProtectHome=tmpfs
+StateDirectory=vix-arena
+StateDirectoryMode=0700
+RuntimeDirectory=vix-arena
+RuntimeDirectoryMode=0700
+ReadWritePaths=/var/lib/vix-arena
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true
@@ -38,8 +43,15 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
 CapabilityBoundingSet=
 AmbientCapabilities=
+LimitNOFILE=32768
+TasksMax=256
+MemoryHigh=384M
+MemoryMax=512M
+CPUQuota=200%
 
 [Install]
 WantedBy=multi-user.target

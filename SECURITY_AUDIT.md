@@ -29,9 +29,9 @@ The project already has the important production controls in place:
 - HTTP dynamic endpoints and WebSocket messages are rate-limited
 - chat, display names, and room codes are sanitized/capped
 - SQL access uses parameterized `pqxx::exec_params`
-- service runs as non-root user `micu`
+- service runs as dedicated non-login user `vixarena`
 - systemd sandboxing is enabled
-- `.env` is ignored by Git and has `0600` permissions
+- production configuration is root-owned outside the checkout
 - `/metrics` and `/ready` are restricted by Nginx to localhost
 
 ## Findings Fixed In This Pass

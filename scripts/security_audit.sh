@@ -70,9 +70,17 @@ require_text 'invalid SOURCE_IP' scripts/benchmark_one_step.sh
 require_text 'token bucket' README.md
 require_text 'NoNewPrivileges=true' systemd/vix-arena.service.example
 require_text 'ProtectSystem=strict' systemd/vix-arena.service.example
-require_text 'ReadWritePaths=/home/micu/vix/data' systemd/vix-arena.service.example
+require_text 'User=vixarena' systemd/vix-arena.service.example
+require_text 'ReadWritePaths=/var/lib/vix-arena' systemd/vix-arena.service.example
+require_text 'IPAddressDeny=any' systemd/vix-arena.service.example
 require_text 'CapabilityBoundingSet=' systemd/vix-arena.service.example
 require_text 'SystemCallFilter=@system-service' systemd/vix-arena.service.example
+require_text 'User=vixarena' deploy/systemd/vix-arena.service
+require_text 'User=vixarena-backup' deploy/systemd/vix-arena-backup.service
+require_text 'RUN_DATABASE_MIGRATIONS=false' docs/operations.md
+require_text 'REVOKE ALL ON DATABASE' deploy/postgres/runtime-privileges.sql
+require_text 'from_cloudflare_origin' deploy/nginx/vix.micutu.com.conf
+require_text 'X-Forwarded-For \$remote_addr' deploy/nginx/vix-arena-proxy.conf
 require_text 'pathInside' src/main.cpp
 require_text 'maxStaticFileBytes' src/main.cpp
 require_text 'make_address\(value' src/main.cpp
@@ -88,6 +96,7 @@ require_text 'no-new-privileges:true' docker-compose.yml
 require_text 'cap_drop:' docker-compose.yml
 
 require_absent 'APP_HOST=0\.0\.0\.0' systemd/vix-arena.service.example
+require_absent 'User=micu' systemd deploy/systemd
 require_absent "connect-src 'self' ws: wss:" src/main.cpp
 require_absent "'unsafe-inline'" src/main.cpp
 require_absent '<style>' public/docs.html public/index.html public/stats.html

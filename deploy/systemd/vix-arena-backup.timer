@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily VixArena PostgreSQL backup
+
+[Timer]
+OnCalendar=*-*-* 03:27:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=vix-arena-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,50 @@
+# Production operations
+
+Production runs from an immutable, root-owned release below
+`/opt/vix-arena/releases`. The `current` symlink is switched atomically only
+after the candidate has passed database migration. Never point the service at
+the deploy user's checkout or make a release writable by `vixarena`.
+
+## Identities and configuration
+
+- `vixarena`: non-login web and migration process identity;
+- `vixarena-backup`: non-login backup identity;
+- `vix_arena_migrate`: database and relation owner, present only in
+  `/etc/vix-arena/migrate.env`;
+- `vix_arena_app`: non-owner DML runtime role in `/etc/vix-arena/app.env`;
+- `vix_arena_backup`: read-only role in `/etc/vix-arena/backup.env`.
+
+All three environment files are `root:root` mode `0600`. The web configuration
+must set `DATA_DIR=/var/lib/vix-arena` and `RUN_DATABASE_MIGRATIONS=false`.
+Only the migrate configuration is used with `vix-arena --migrate-only`.
+
+## Deploy and rollback
+
+Run `scripts/deploy_vps.sh` from a clean `main` worktree. The script builds and
+tests the commit, creates a root-owned release, runs the instance migration
+unit, switches `current`, restarts and runs production smoke checks. If a
+post-switch check fails, it restores the previous symlink and service. Database
+migrations are forward-only, so take and restore-test a backup first.
+
+Manual rollback to a known release:
+
+```bash
+sudo ln -s /opt/vix-arena/releases/RELEASE /opt/vix-arena/.rollback-current
+sudo mv -Tf /opt/vix-arena/.rollback-current /opt/vix-arena/current
+sudo systemctl restart vix-arena.service
+./scripts/smoke_production.sh
+```
+
+## Backup verification
+
+The daily timer runs under the read-only database identity. Verify a selected
+dump without touching production. Dumps and their checksum files are mode
+`0600` and retained for 30 days by default:
+
+```bash
+sudo /opt/vix-arena/current/scripts/verify_postgres_backup.sh \
+  /var/backups/vix-arena/vix_arena_TIMESTAMP.dump
+```
+
+The verifier restores into a uniquely named scratch database, checks safe row
+counts and drops the scratch database on exit.
