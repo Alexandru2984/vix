@@ -28,7 +28,7 @@ require_cmd() {
   fi
 }
 
-for command in git cmake curl sudo systemctl nginx ss sha256sum; do
+for command in git cmake curl sudo systemctl nginx ss sha256sum psql; do
   require_cmd "${command}"
 done
 
@@ -100,6 +100,8 @@ sudo test ! -e "${release}"
 sudo install -d -o root -g root -m 0755 "${RELEASE_ROOT}" "${RELEASE_ROOT}/releases" "${release}"
 sudo install -o root -g root -m 0755 "${binary}" "${release}/vix-arena"
 sudo cp -a "${ROOT_DIR}/public" "${ROOT_DIR}/migrations" "${release}/"
+sudo install -d -o root -g root -m 0755 "${release}/deploy"
+sudo cp -a "${ROOT_DIR}/deploy/postgres" "${release}/deploy/"
 sudo install -d -o root -g root -m 0755 "${release}/scripts"
 sudo install -o root -g root -m 0755 \
   "${ROOT_DIR}/scripts/backup_postgres.sh" \
@@ -116,6 +118,12 @@ sudo chmod 0444 "${release}/.release-manifest.sha256"
 echo "deploy: migrating database with owner role"
 sudo systemctl reset-failed "vix-arena-migrate@${release_id}.service" >/dev/null 2>&1 || true
 sudo systemctl start "vix-arena-migrate@${release_id}.service"
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d vix_arena \
+  -v database_name=vix_arena \
+  -v migration_role=vix_arena_migrate \
+  -v runtime_role=vix_arena_app \
+  -v backup_role=vix_arena_backup \
+  -f "${release}/deploy/postgres/runtime-privileges.sql"
 
 sudo ln -s "${release}" "${RELEASE_ROOT}/.next-${release_id}"
 sudo mv -Tf "${RELEASE_ROOT}/.next-${release_id}" "${RELEASE_ROOT}/current"

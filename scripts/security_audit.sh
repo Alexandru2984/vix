@@ -79,6 +79,7 @@ require_text 'User=vixarena' deploy/systemd/vix-arena.service
 require_text 'User=vixarena-backup' deploy/systemd/vix-arena-backup.service
 require_text 'RUN_DATABASE_MIGRATIONS=false' docs/operations.md
 require_text 'REVOKE ALL ON DATABASE' deploy/postgres/runtime-privileges.sql
+require_text 'runtime-privileges.sql' scripts/deploy_vps.sh
 require_text 'from_cloudflare_origin' deploy/nginx/vix.micutu.com.conf
 require_text 'X-Forwarded-For \$remote_addr' deploy/nginx/vix-arena-proxy.conf
 require_text 'pathInside' src/main.cpp

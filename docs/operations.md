@@ -23,9 +23,10 @@ Only the migrate configuration is used with `vix-arena --migrate-only`.
 
 Run `scripts/deploy_vps.sh` from a clean `main` worktree. The script builds and
 tests the commit, creates a root-owned release, runs the instance migration
-unit, switches `current`, restarts and runs production smoke checks. If a
-post-switch check fails, it restores the previous symlink and service. Database
-migrations are forward-only, so take and restore-test a backup first.
+unit, reapplies the runtime/read-only ACL policy from the candidate release,
+switches `current`, restarts and runs production smoke checks. If a post-switch
+check fails, it restores the previous symlink and service. Database migrations
+are forward-only, so take and restore-test a backup first.
 
 Manual rollback to a known release:
 
