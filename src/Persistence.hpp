@@ -60,7 +60,11 @@ namespace arena
   class PersistenceStore
   {
   public:
-    explicit PersistenceStore(std::string databaseUrl, std::filesystem::path migrationsDir = {}, std::size_t matchHistoryLimit = 50);
+    explicit PersistenceStore(
+        std::string databaseUrl,
+        std::filesystem::path migrationsDir = {},
+        std::size_t matchHistoryLimit = 50,
+        bool runMigrations = true);
     ~PersistenceStore();
 
     PersistenceStore(const PersistenceStore &) = delete;
@@ -74,6 +78,7 @@ namespace arena
 
   private:
     void migrate();
+    void loadSchemaVersion();
     void workerLoop();
     void saveMatch(const MatchRecord &record, pqxx::connection &connection);
     [[nodiscard]] nlohmann::json participantsJson(const MatchRecord &record) const;

@@ -157,7 +157,11 @@ namespace arena
   {
     if (!databaseUrl.empty())
     {
-      persistence_ = std::make_unique<PersistenceStore>(std::move(databaseUrl), std::move(migrationsDir), matchHistoryLimit_);
+      persistence_ = std::make_unique<PersistenceStore>(
+          std::move(databaseUrl),
+          std::move(migrationsDir),
+          matchHistoryLimit_,
+          limits_.runDatabaseMigrations);
     }
     if (!dataDir_.empty())
     {

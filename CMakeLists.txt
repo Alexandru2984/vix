@@ -23,9 +23,30 @@ else()
 endif()
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(Threads REQUIRED)
+find_package(PostgreSQL REQUIRED)
 find_package(PkgConfig REQUIRED)
 
-pkg_check_modules(LIBPQXX REQUIRED IMPORTED_TARGET libpqxx)
+pkg_check_modules(LIBPQXX REQUIRED libpqxx)
+
+option(VIX_STATIC_LIBPQXX "Link libpqxx statically to avoid runtime ABI mismatches" ON)
+if(VIX_STATIC_LIBPQXX)
+  find_library(VIX_LIBPQXX_STATIC_LIBRARY
+    NAMES libpqxx.a
+    PATHS /usr/lib/${CMAKE_LIBRARY_ARCHITECTURE} /usr/lib /usr/local/lib
+    REQUIRED
+    NO_DEFAULT_PATH
+  )
+  add_library(vix-libpqxx STATIC IMPORTED GLOBAL)
+  set_target_properties(vix-libpqxx PROPERTIES
+    IMPORTED_LOCATION "${VIX_LIBPQXX_STATIC_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${LIBPQXX_INCLUDE_DIRS}"
+  )
+  target_link_libraries(vix-libpqxx INTERFACE PostgreSQL::PostgreSQL)
+  set(VIX_LIBPQXX_TARGET vix-libpqxx)
+else()
+  pkg_check_modules(LIBPQXX REQUIRED IMPORTED_TARGET libpqxx)
+  set(VIX_LIBPQXX_TARGET PkgConfig::LIBPQXX)
+endif()
 
 include(CTest)
 
@@ -41,7 +62,7 @@ set(ARENA_CORE_SOURCES
 
 add_library(vix-arena-core STATIC ${ARENA_CORE_SOURCES})
 target_include_directories(vix-arena-core PUBLIC src)
-target_link_libraries(vix-arena-core PUBLIC ${VIX_BOOST_TARGET} nlohmann_json::nlohmann_json Threads::Threads PkgConfig::LIBPQXX)
+target_link_libraries(vix-arena-core PUBLIC ${VIX_BOOST_TARGET} nlohmann_json::nlohmann_json Threads::Threads ${VIX_LIBPQXX_TARGET})
 
 add_executable(vix-arena src/main.cpp)
 target_link_libraries(vix-arena PRIVATE vix-arena-core)

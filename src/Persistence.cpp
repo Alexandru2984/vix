@@ -70,7 +70,11 @@ namespace arena
     }
   }
 
-  PersistenceStore::PersistenceStore(std::string databaseUrl, std::filesystem::path migrationsDir, std::size_t matchHistoryLimit)
+  PersistenceStore::PersistenceStore(
+      std::string databaseUrl,
+      std::filesystem::path migrationsDir,
+      std::size_t matchHistoryLimit,
+      bool runMigrations)
       : databaseUrl_(std::move(databaseUrl)),
         migrationsDir_(std::move(migrationsDir)),
         matchHistoryLimit_(matchHistoryLimit)
@@ -83,7 +87,14 @@ namespace arena
 
     try
     {
-      migrate();
+      if (runMigrations)
+      {
+        migrate();
+      }
+      else
+      {
+        loadSchemaVersion();
+      }
       enabled_ = true;
       worker_ = std::thread(&PersistenceStore::workerLoop, this);
       std::cout << "PostgreSQL persistence enabled\n";
@@ -361,6 +372,19 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     {
       schemaVersion_ = current.front().front().as<std::uint64_t>();
     }
+    tx.commit();
+  }
+
+  void PersistenceStore::loadSchemaVersion()
+  {
+    pqxx::connection connection(databaseUrl_);
+    pqxx::read_transaction tx(connection);
+    const auto current = tx.exec("SELECT coalesce(max(version), 0) FROM schema_migrations");
+    if (current.empty())
+    {
+      throw std::runtime_error("schema version query returned no rows");
+    }
+    schemaVersion_ = current.front().front().as<std::uint64_t>();
     tx.commit();
   }
 

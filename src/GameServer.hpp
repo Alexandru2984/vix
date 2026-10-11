@@ -42,6 +42,7 @@ namespace arena
       std::size_t benchmarkMaxConnectionsPerIp{128};
       double benchmarkWsMessageBurst{120.0};
       double benchmarkWsMessageRefillPerSecond{60.0};
+      bool runDatabaseMigrations{true};
     };
 
     explicit GameServer(std::filesystem::path dataDir = {}, std::string databaseUrl = {}, std::filesystem::path migrationsDir = {});

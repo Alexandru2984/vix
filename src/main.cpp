@@ -1095,7 +1095,7 @@ namespace
   };
 }
 
-int runServer()
+int runServer(bool migrateOnly)
 {
   const std::filesystem::path root = std::filesystem::current_path();
   const auto fileEnv = readDotEnv(root / ".env");
@@ -1104,6 +1104,21 @@ int runServer()
   const std::string publicUrl = envString(fileEnv, "PUBLIC_URL", "");
   const std::string databaseUrl = envString(fileEnv, "DATABASE_URL", "");
   const std::filesystem::path dataDir = envString(fileEnv, "DATA_DIR", (root / "data").string());
+  if (migrateOnly)
+  {
+    if (databaseUrl.empty())
+    {
+      throw std::runtime_error("DATABASE_URL is required for --migrate-only");
+    }
+    arena::PersistenceStore persistence(databaseUrl, root / "migrations", 50, true);
+    const arena::PersistenceStatus status = persistence.status();
+    if (!status.enabled)
+    {
+      throw std::runtime_error("database migration failed; see preceding persistence error");
+    }
+    logJson("info", "database_migration_complete", {{"schemaVersion", status.schemaVersion}});
+    return 0;
+  }
   arena::GameServer::Limits gameLimits;
   gameLimits.maxPlayersPerRoom = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_PLAYERS_PER_ROOM", static_cast<int>(gameLimits.maxPlayersPerRoom))));
   gameLimits.maxActiveRooms = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_ACTIVE_ROOMS", static_cast<int>(gameLimits.maxActiveRooms))));
@@ -1118,6 +1133,7 @@ int runServer()
   gameLimits.benchmarkMaxConnectionsPerIp = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "BENCHMARK_MAX_CONNECTIONS_PER_IP", static_cast<int>(gameLimits.benchmarkMaxConnectionsPerIp))));
   gameLimits.benchmarkWsMessageBurst = std::max(gameLimits.wsMessageBurst, envDouble(fileEnv, "BENCHMARK_WS_MESSAGE_BURST", gameLimits.benchmarkWsMessageBurst));
   gameLimits.benchmarkWsMessageRefillPerSecond = std::max(gameLimits.wsMessageRefillPerSecond, envDouble(fileEnv, "BENCHMARK_WS_MESSAGE_REFILL_PER_SECOND", gameLimits.benchmarkWsMessageRefillPerSecond));
+  gameLimits.runDatabaseMigrations = envBool(fileEnv, "RUN_DATABASE_MIGRATIONS", true);
   const double httpRateBurst = std::max(1.0, envDouble(fileEnv, "HTTP_RATE_LIMIT_BURST", httpRateLimitBurst));
   const double httpRateRefillPerSecond = std::max(0.1, envDouble(fileEnv, "HTTP_RATE_LIMIT_REFILL_PER_SECOND", httpRateLimitRefillPerSecond));
   const double benchmarkHttpRateBurst = std::max(httpRateBurst, envDouble(fileEnv, "BENCHMARK_HTTP_RATE_LIMIT_BURST", 5000.0));
@@ -1157,6 +1173,7 @@ int runServer()
                                        {"publicUrl", publicUrl},
                                        {"dataDir", dataDir.string()},
                                        {"postgresConfigured", !databaseUrl.empty()},
+                                       {"databaseMigrationsOnStart", gameLimits.runDatabaseMigrations},
                                        {"allowedOrigins", config.allowedOrigins},
                                        {"allowMissingOrigin", config.allowMissingOrigin},
                                        {"wsCompression", config.wsCompression},
@@ -1189,11 +1206,21 @@ int runServer()
   return 0;
 }
 
-int main()
+int main(int argc, char **argv)
 {
   try
   {
-    return runServer();
+    bool migrateOnly = false;
+    if (argc == 2 && std::string_view(argv[1]) == "--migrate-only")
+    {
+      migrateOnly = true;
+    }
+    else if (argc != 1)
+    {
+      std::cerr << "usage: vix-arena [--migrate-only]\n";
+      return 2;
+    }
+    return runServer(migrateOnly);
   }
   catch (const std::exception &e)
   {

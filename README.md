@@ -21,6 +21,11 @@ To build only:
 ```
 
 The build script uses Ninja when available and falls back to Unix Makefiles. If an old CMake cache was configured with a generator that is not available on the machine, the script reconfigures the build directory.
+By default, `libpqxx` is linked from the distribution's static archive while
+`libpq` and the remaining system libraries stay dynamic. This avoids a known
+clean-shutdown allocator mismatch in the Ubuntu `libpqxx 7.10` shared library.
+Set `VIX_STATIC_LIBPQXX=OFF` only after a clean database-backed shutdown test on
+the target platform.
 
 ## Run Locally
 
@@ -135,6 +140,7 @@ ALLOWED_ORIGINS=https://vix.micutu.com,http://127.0.0.1:18080,http://localhost:1
 ALLOW_MISSING_ORIGIN=false
 DATA_DIR=/home/micu/vix/data
 DATABASE_URL=postgresql:///vix_arena
+RUN_DATABASE_MIGRATIONS=true
 MAX_PLAYERS_PER_ROOM=64
 MAX_ACTIVE_ROOMS=128
 MAX_CONNECTIONS_PER_IP=16
@@ -156,6 +162,10 @@ BENCHMARK_HTTP_RATE_LIMIT_REFILL_PER_SECOND=1000
 `ALLOWED_ORIGINS` is a comma-separated browser Origin allowlist for WebSocket upgrades. Missing Origin headers are rejected by default with `ALLOW_MISSING_ORIGIN=false`; set it to `true` only for trusted non-browser clients that cannot send an Origin header.
 `DATA_DIR` stores the JSON fallback leaderboard and match history in `vix-arena-state.json`.
 `DATABASE_URL` enables PostgreSQL persistence for completed rounds, match participants, leaderboard reads, and match history reads. If PostgreSQL is missing or unavailable, the app logs the error and keeps serving from the JSON fallback instead of failing startup.
+Production runs `vix-arena --migrate-only` with the database-owner credential
+before starting the service, then sets `RUN_DATABASE_MIGRATIONS=false` for the
+non-owner runtime role. With automatic migrations disabled, startup verifies
+the existing schema before enabling PostgreSQL persistence.
 The `MAX_CONNECTIONS_PER_IP`, `MAX_ACTIVE_ROOMS`, `WS_MESSAGE_*`, `MAX_INVALID_MESSAGES_PER_CONNECTION`, and `HTTP_RATE_LIMIT_*` values are runtime safety limits. Private rooms are capped globally by `MAX_ACTIVE_ROOMS` and empty private rooms are pruned after the last player leaves. `BENCHMARK_SOURCE_IPS` is a comma-separated allowlist of trusted benchmark IPs that receive the higher `BENCHMARK_*` limits while normal visitors keep the production defaults.
 
 Benchmark profile for source IP `81.181.166.237`:
