@@ -20,8 +20,9 @@ REVOKE ALL ON SCHEMA public FROM :"runtime_role", :"backup_role";
 GRANT USAGE ON SCHEMA public TO :"runtime_role", :"backup_role";
 
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"runtime_role", :"backup_role";
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO :"runtime_role";
+GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA public TO :"runtime_role";
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO :"backup_role";
+REVOKE INSERT, UPDATE, DELETE ON TABLE schema_migrations FROM :"runtime_role";
 
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"runtime_role", :"backup_role";
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO :"runtime_role";
@@ -34,7 +35,7 @@ GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO :"runtime_role";
 ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_role" IN SCHEMA public
     REVOKE ALL ON TABLES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_role" IN SCHEMA public
-    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO :"runtime_role";
+    GRANT SELECT, INSERT ON TABLES TO :"runtime_role";
 ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_role" IN SCHEMA public
     GRANT SELECT ON TABLES TO :"backup_role";
 ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_role" IN SCHEMA public

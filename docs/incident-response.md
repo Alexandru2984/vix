@@ -40,8 +40,8 @@ releases, dumps, quarantined files or process evidence during containment.
 
 1. Deploy a reviewed immutable commit, run migrations with the owner role and
    reapply runtime ACLs.
-2. Confirm the runtime role can DML but not DDL, backup can read but not write,
-   and the legacy role has no VixArena access.
+2. Confirm the runtime role can select/insert but not update, delete or DDL,
+   backup can read but not write, and the legacy role has no VixArena access.
 3. Restore-test the newest backup, compare safe counts, verify loopback/public
    health, direct-origin `403`, private metrics `403`, WebSocket origin checks,
    clean shutdown and a warning-free journal.

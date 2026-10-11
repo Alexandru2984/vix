@@ -11,7 +11,8 @@ the deploy user's checkout or make a release writable by `vixarena`.
 - `vixarena-backup`: non-login backup identity;
 - `vix_arena_migrate`: database and relation owner, present only in
   `/etc/vix-arena/migrate.env`;
-- `vix_arena_app`: non-owner DML runtime role in `/etc/vix-arena/app.env`;
+- `vix_arena_app`: non-owner `SELECT`/`INSERT` runtime role in
+  `/etc/vix-arena/app.env`; it can only read `schema_migrations`;
 - `vix_arena_backup`: read-only role in `/etc/vix-arena/backup.env`.
 
 All three environment files are `root:root` mode `0600`. The web configuration
