@@ -96,7 +96,6 @@ namespace arena
         loadSchemaVersion();
       }
       enabled_ = true;
-      worker_ = std::thread(&PersistenceStore::workerLoop, this);
       std::cout << "PostgreSQL persistence enabled\n";
     }
     catch (const std::exception &e)
@@ -105,6 +104,11 @@ namespace arena
       setLastError(e.what());
       std::cerr << "PostgreSQL persistence disabled: " << e.what() << '\n';
     }
+    // Runtime identities only read an existing schema. A database starting
+    // after this process must not leave persistence disabled until a restart.
+    // Migration failures remain explicit; never retry DDL in the web worker.
+    if (enabled_.load() || !runMigrations)
+      worker_ = std::thread(&PersistenceStore::workerLoop, this);
   }
 
   PersistenceStore::~PersistenceStore()
@@ -132,7 +136,7 @@ namespace arena
 
   void PersistenceStore::enqueueMatch(MatchRecord record)
   {
-    if (!enabled_.load())
+    if (!configured_.load() || !worker_.joinable())
     {
       return;
     }
@@ -393,6 +397,25 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     std::unique_ptr<pqxx::connection> connection;
     while (true)
     {
+      if (!enabled_.load())
+      {
+        if (stopping_.load())
+          break;
+        try
+        {
+          loadSchemaVersion();
+          enabled_ = true;
+          setLastError("");
+          std::cout << "PostgreSQL persistence recovered\n";
+        }
+        catch (const std::exception &e)
+        {
+          setLastError(e.what());
+          std::unique_lock<std::mutex> lock(mutex_);
+          cv_.wait_for(lock, std::chrono::seconds(5), [&] { return stopping_.load(); });
+          continue;
+        }
+      }
       MatchRecord record;
       {
         std::unique_lock<std::mutex> lock(mutex_);

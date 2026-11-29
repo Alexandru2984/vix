@@ -19,6 +19,15 @@ All three environment files are `root:root` mode `0600`. The web configuration
 must set `DATA_DIR=/var/lib/vix-arena` and `RUN_DATABASE_MIGRATIONS=false`.
 Only the migrate configuration is used with `vix-arena --migrate-only`.
 
+If PostgreSQL is unavailable at runtime startup, `/health` remains live while
+`/ready` returns 503. With `RUN_DATABASE_MIGRATIONS=false`, a background worker
+retries the read-only schema check every five seconds and enables persistence
+when the database returns. Pending matches use the existing bounded queue.
+Migration failures never trigger automatic DDL retries in the runtime worker.
+Test this behavior without changing the production database with
+`sudo ./scripts/test_postgres_recovery.sh`; it creates and removes its own
+scratch database and starts a separate loopback process.
+
 ## Deploy and rollback
 
 Run `scripts/deploy_vps.sh` from a clean `main` worktree. The script builds and
