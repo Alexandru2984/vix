@@ -98,3 +98,31 @@ test("narrow phone lobby and dialogs stay inside the screen", async ({ page }, t
   await expectNoHorizontalOverflow(page);
   await saveViewportScreenshot(page, testInfo, "guide-small-phone");
 });
+
+test("spectator camera cycles players and can join the match", async ({ page }) => {
+  await page.goto("/");
+  const room = `watch-${Date.now().toString(36)}`;
+  await page.locator("#roomInput").fill(room);
+  await page.evaluate(async (code) => {
+    const actors: WebSocket[] = [];
+    (window as any).testActors = actors;
+    await Promise.all(["Scout A", "Scout B"].map((name) => new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws`);
+      actors.push(ws);
+      ws.onopen = () => ws.send(JSON.stringify({ type: "join", room: code, name }));
+      ws.onerror = () => reject(new Error("spectator fixture connection failed"));
+      ws.onmessage = (event) => { if (JSON.parse(String(event.data)).type === "welcome") resolve(); };
+    })));
+  }, room);
+  await page.locator("#watchBtn").click();
+  await expect(page.locator("#spectatorBar")).toBeVisible();
+  await expect(page.locator("#spectatorTargetLabel")).toHaveText(/^Watching /);
+  await page.locator("#spectatorNextBtn").click();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const first = await page.locator("#spectatorTargetLabel").textContent();
+  await page.locator("#spectatorNextBtn").click();
+  await expect(page.locator("#spectatorTargetLabel")).not.toHaveText(first!);
+  await page.locator("#spectatorJoinBtn").click();
+  await expect(page.locator("#spectatorBar")).toBeHidden();
+  await expect(page.locator(".ability-bar")).toBeVisible();
+});

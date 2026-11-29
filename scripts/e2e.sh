@@ -63,6 +63,6 @@ for _ in {1..80}; do
 done
 
 curl -fsS "http://${APP_HOST}:${APP_PORT}/health" >/dev/null
-BASE_URL="http://${APP_HOST}:${APP_PORT}" npm run test:e2e
+BASE_URL="http://${APP_HOST}:${APP_PORT}" npm run test:e2e -- "$@"
 
 echo "e2e ok: browser checks passed on http://${APP_HOST}:${APP_PORT}"

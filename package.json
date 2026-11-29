@@ -5,7 +5,9 @@
   "scripts": {
     "test:e2e": "playwright test",
     "test:load": "node scripts/ws_load_test.mjs",
-    "test": "npm run test:e2e && npm run test:load"
+    "test": "./scripts/ci.sh",
+    "test:security": "node scripts/security_regression.mjs",
+    "test:storage": "node --test tests/browser-storage.test.cjs"
   },
   "repository": {
     "type": "git",
@@ -28,5 +30,8 @@
     "@axe-core/playwright": "^4.11.3",
     "@playwright/test": "^1.60.0",
     "ws": "^8.22.0"
+  },
+  "engines": {
+    "node": ">=24 <25"
   }
 }

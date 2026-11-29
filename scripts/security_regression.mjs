@@ -21,7 +21,7 @@ const child = spawn(binary, [], {
   env: { ...process.env, APP_HOST: "127.0.0.1", APP_PORT: String(port), PUBLIC_URL: base,
     ALLOWED_ORIGINS: base, ALLOW_MISSING_ORIGIN: "false", DATABASE_URL: "", DATA_DIR: data,
     BENCHMARK_SOURCE_IPS: "", MAX_CONNECTIONS_PER_IP: "1", MAX_CONNECTIONS: "2",
-    HTTP_RATE_LIMIT_BURST: "2", HTTP_RATE_LIMIT_REFILL_PER_SECOND: "0.1" },
+    HTTP_RATE_LIMIT_BURST: "1", HTTP_RATE_LIMIT_REFILL_PER_SECOND: "0.1" },
   stdio: ["ignore", "ignore", "pipe"]
 });
 let errors = "";
@@ -66,7 +66,7 @@ try {
   assert(ready, "isolated server must start");
   const statuses = [];
   for (let i = 0; i < 10; i++) statuses.push((await fetch(`${base}/health`)).status);
-  assert.deepEqual(statuses, [200, 200, ...Array(8).fill(429)], "HTTP burst exhaustion must fail closed");
+  assert.deepEqual(statuses, [200, ...Array(9).fill(429)], "HTTP burst exhaustion must fail closed");
   const ws = await open();
   const welcome = next(ws, "welcome");
   ws.send(JSON.stringify({ type: "join", name: "a".repeat(17) + "😀" }));

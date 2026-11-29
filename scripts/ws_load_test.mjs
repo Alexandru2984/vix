@@ -1,6 +1,6 @@
 import WebSocket from "ws";
 
-const baseUrl = process.env.BASE_URL ?? "http://127.0.0.1:18080";
+const baseUrl = process.env.BASE_URL ?? "http://127.0.0.1:18280";
 const clients = Number.parseInt(process.env.VIX_LOAD_CLIENTS ?? "16", 10);
 const durationMs = Number.parseInt(process.env.VIX_LOAD_DURATION_MS ?? "5000", 10);
 const inputEveryMs = Number.parseInt(process.env.VIX_LOAD_INPUT_EVERY_MS ?? "100", 10);

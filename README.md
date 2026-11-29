@@ -28,6 +28,18 @@ whole, and control/bidirectional formatting characters are removed.
 The current delivery plan is [docs/PRODUCT_PLAN.md](docs/PRODUCT_PLAN.md).
 The latest audit is [docs/security-review-2026-11-29.md](docs/security-review-2026-11-29.md).
 
+## Validation and CI
+
+Use Node.js 24 (`.node-version`) and `npm ci`. `npm test` runs the isolated
+build/unit/smoke, security regression, browser-storage, dependency audit,
+benchmark-tooling, browser and local load checks. Raw browser/load commands
+default to test ports 18180/18280 instead of the production port.
+
+For a focused browser check, use
+`SKIP_BUILD=true ./scripts/e2e.sh e2e/seo.spec.ts --project=desktop` after building.
+GitHub workflows pin actions by immutable commit, use Node 24, and also run the
+isolated PostgreSQL startup-recovery drill. Dependabot covers npm and actions.
+
 ## Quick Start
 
 ```bash

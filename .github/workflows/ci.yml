@@ -23,7 +23,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install system dependencies
         run: |
@@ -38,7 +38,14 @@ jobs:
             ninja-build \
             nlohmann-json3-dev \
             pkg-config \
+            postgresql \
             ripgrep
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: npm
 
       - name: Install Node dependencies
         run: npm ci
@@ -53,9 +60,14 @@ jobs:
           BUILD_TYPE: Release
         run: ./scripts/ci.sh
 
+      - name: Verify PostgreSQL startup recovery
+        run: |
+          sudo systemctl start postgresql
+          sudo env BUILD_DIR=build-ci ./scripts/test_postgres_recovery.sh
+
       - name: Upload browser artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: playwright-artifacts
           path: |
