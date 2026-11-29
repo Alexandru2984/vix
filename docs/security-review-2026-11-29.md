@@ -84,3 +84,33 @@ and [Boost.Beast strand requirements](https://www.boost.org/latest/libs/beast/do
 
 Verdict: **mitigate then ship**, with regression gates, restored persistence,
 restore-tested backup, atomic rollback and post-release public probes.
+
+## Release verification — 2026-11-29
+
+- The six confirmed application/reliability findings above were remedied.
+  Browser reconnect tokens moved to tab-scoped storage, preference failures
+  fall back to memory, and the service-worker cache now accepts an exact finite
+  asset list with a real offline recovery page.
+- First verified release: `693c88538b20-20261129T131114Z`. Runtime readiness is
+  now 200 with PostgreSQL enabled, schema version 2 and no persistence error.
+  The subsequent UI notice/cache correction uses the same backend.
+- Fresh pre-release snapshot:
+  `/var/backups/vix-arena/pre-release-20261129T130851Z`. A new read-only dump
+  passed checksum verification and a scratch restore (two schema versions,
+  zero match/player rows); the scratch database was removed.
+- Localhost and public health passed; direct-origin HTTPS and public metrics
+  returned 403. Release manifest verification passed; service hardening remains
+  `1.3 OK`; no warning-level service journal entries followed the release.
+- A real browser on the public domain passed join, progression dialog and
+  explicit leave on desktop, plus the mobile guide, with zero uncaught page
+  errors. Desktop, phone, landscape and 320px browser checks ran separately on
+  isolated local servers. Automated contrast checks cover the new dialogs;
+  pre-existing core-page checks still exclude the color-contrast rule.
+- GitHub CI definitions now pin action commits, select Node 24, audit npm,
+  exercise real abuse regressions and run the scratch PostgreSQL recovery
+  drill. Local checks passed; a GitHub-hosted run is a separate verification.
+
+Residual priorities remain independent owner-directed alert delivery,
+authenticated identities/moderation, failed-write durability, public operational
+metadata and the governance/OS-package evidence described above. This release
+does not close those controls or claim a fully audited VPS.

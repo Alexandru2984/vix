@@ -1,5 +1,9 @@
 # VixArena Security Audit
 
+Current review: [2026-11-29 findings and release verification](docs/security-review-2026-11-29.md).
+The sections below retain historical audit evidence; use the current review
+for the latest defects, remediation and outstanding controls.
+
 Audit date: 2026-05-19
 
 This is a practical security review of the VixArena application, runtime configuration, and deployment surface. It is not a formal penetration test, but it covers the main externally reachable surfaces and the local production setup.

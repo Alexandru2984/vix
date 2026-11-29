@@ -4,6 +4,22 @@ Updated: 2026-11-29. This is a delivery plan, not a claim that every backlog
 item has shipped. Commit each completed stage using the repository owner's
 existing identity; push once after final validation.
 
+## Delivery status — 2026-11-29
+
+Stages 1–5 shipped: confirmed security defects fixed, PostgreSQL startup recovery
+verified, guided play/progression/spectator navigation delivered, responsive
+browser coverage passed, and SEO/CI gates added. The P2/P3 capabilities below
+remain a prioritized backlog, not shipped functionality.
+
+Validation: 22 C++ unit cases, 2 browser-storage tests, 54 passing full-suite
+browser cases (9 device-specific skips), 6 additional SEO cases, 3 spectator
+camera cases, real HTTP/WebSocket security regressions, a 16-client isolated
+load test and PostgreSQL recovery/backup restore drills. The final notice/cache
+adjustment has a separate focused browser regression check.
+
+Production release and residual security controls are recorded in
+[security-review-2026-11-29.md](security-review-2026-11-29.md).
+
 ## Delivery stages
 
 1. **Audit and establish evidence.** Review HTTP/WebSocket boundaries, Unicode,
