@@ -1,4 +1,6 @@
 (() => {
+  const preferences = window.VixStorage.local;
+  const sessionPreferences = window.VixStorage.session;
   const canvas = document.getElementById("arena");
   const ctx = canvas.getContext("2d");
   const arenaWrap = document.querySelector(".arena-wrap");
@@ -65,6 +67,7 @@
     joined: false,
     pendingJoin: false,
     spectator: false,
+    spectatorTarget: null,
     pendingSpectate: false,
     protocolVersion: 2,
     localId: null,
@@ -89,8 +92,8 @@
     floaters: [],
     particles: [],
     trails: [],
-    soundEnabled: localStorage.getItem("vix.sound") === "on",
-    reducedEffects: localStorage.getItem("vix.effects") === "reduced" || window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    soundEnabled: preferences.getItem("vix.sound") === "on",
+    reducedEffects: preferences.getItem("vix.effects") === "reduced" || window.matchMedia("(prefers-reduced-motion: reduce)").matches,
     audio: null,
     activeObjective: null,
     camera: { x: 1000, y: 600 },
@@ -99,6 +102,7 @@
     canvasPixelHeight: 0,
     pingTimer: 0,
     reconnectTimer: 0,
+    reconnectAttempts: 0,
     roomDirectory: null,
     leaderboardPreviewTimer: 0,
     leaderboardPreviewRequestId: 0,
@@ -174,21 +178,29 @@
     setStatus("connecting", false);
     const ws = new WebSocket(wsUrl());
     state.ws = ws;
+    let openedAt = 0;
 
     ws.addEventListener("open", () => {
+      if (state.ws !== ws) return;
+      openedAt = Date.now();
       setStatus("online", true);
-      if (state.joined || state.pendingJoin) sendJoin();
+      if (state.joined || state.pendingJoin || state.pendingSpectate) sendJoin();
     });
 
     ws.addEventListener("close", (event) => {
-      setStatus("offline", false);
+      if (state.ws !== ws) return;
+      if (openedAt && Date.now() - openedAt > 15000) state.reconnectAttempts = 0;
+      resetMovement();
+      setStatus("reconnecting", false);
       if (event.reason) appendSystem(`Disconnected: ${event.reason}`);
-      state.reconnectTimer = setTimeout(connect, 1400);
+      const delay = Math.min(30000, 1400 * 2 ** Math.min(state.reconnectAttempts++, 5));
+      state.reconnectTimer = setTimeout(connect, delay + Math.random() * 400);
     });
 
-    ws.addEventListener("error", () => setStatus("error", false));
+    ws.addEventListener("error", () => { if (state.ws === ws) setStatus("error", false); });
 
     ws.addEventListener("message", (event) => {
+      if (state.ws !== ws) return;
       let msg;
       try {
         msg = JSON.parse(event.data);
@@ -212,23 +224,24 @@
   function sendJoin() {
     const name = nameInput.value.trim();
     const room = sanitizeRoom(roomInput?.value || roomFromLocation() || "public");
-    if (name) localStorage.setItem("vix.name", name);
-    localStorage.setItem("vix.room", room);
+    if (name) preferences.setItem("vix.name", name);
+    preferences.setItem("vix.room", room);
     state.room = room;
     const spectate = state.pendingSpectate || (state.spectator && !state.pendingJoin);
     const message = { type: "join", name, room, protocolVersion: state.protocolVersion, supports: ["snapshot_delta"] };
     if (spectate) {
       message.spectate = true;
     } else {
-      const resume = localStorage.getItem(resumeKey(room));
+      preferences.removeItem(resumeKey(room));
+      const resume = sessionPreferences.getItem(resumeKey(room));
       if (resume) message.resume = resume;
     }
     send(message);
   }
 
-  const savedName = localStorage.getItem("vix.name");
+  const savedName = preferences.getItem("vix.name");
   if (savedName) nameInput.value = savedName.slice(0, 18);
-  const savedRoom = roomFromLocation() || localStorage.getItem("vix.room") || "public";
+  const savedRoom = roomFromLocation() || preferences.getItem("vix.room") || "public";
   if (roomInput) roomInput.value = sanitizeRoom(savedRoom);
 
   // Mirrors the server's sanitizeRoomCode: runs of non-alphanumerics collapse
@@ -406,6 +419,7 @@
     if (!msg || typeof msg.type !== "string") return;
 
     if (msg.type === "welcome") {
+      state.reconnectAttempts = 0;
       const spectator = Boolean(msg.spectator);
       state.spectator = spectator;
       state.localId = spectator ? null : msg.id;
@@ -415,6 +429,7 @@
       if (typeof msg.protocolVersion === "number") state.protocolVersion = msg.protocolVersion;
       state.world = msg.world || state.world;
       joinPanel.classList.add("hidden");
+      document.body.classList.remove("in-lobby");
       state.joined = true;
       state.pendingJoin = false;
       state.pendingSpectate = false;
@@ -425,7 +440,7 @@
         resetTouchInput();
         appendSystem(`Spectating ${state.room} - watching live`);
       } else if (typeof msg.resumeToken === "string" && msg.resumeToken) {
-        localStorage.setItem(resumeKey(state.room), msg.resumeToken);
+        sessionPreferences.setItem(resumeKey(state.room), msg.resumeToken);
       }
       if (msg.resumed) appendSystem("Reconnected - progress restored");
     } else if (msg.type === "snapshot") {
@@ -460,6 +475,7 @@
       if (p) {
         burstParticles(p.x, p.y, msg.ability === "dash" ? "#66ccff" : msg.ability === "shield" ? "#7af59b" : "#c9a7ff", 18);
       }
+      if (msg.id === state.localId) window.VixExperience.ability();
       if (msg.id === state.localId) playTone(msg.ability === "dash" ? 440 : msg.ability === "shield" ? 330 : 520, 0.08, "triangle");
     } else if (msg.type === "pong") {
       if (typeof msg.t === "number") {
@@ -473,7 +489,9 @@
       setStatus("restarting", false);
     } else if (msg.type === "error") {
       appendSystem(msg.message || "Server rejected a message");
-      if (!state.joined && state.pendingJoin) {
+      if (state.pendingJoin || state.pendingSpectate) {
+        window.VixExperience.toast(msg.message || "Join failed");
+        state.pendingSpectate = false;
         state.pendingJoin = false;
         setJoinError(msg.message || "Join failed");
       }
@@ -542,6 +560,7 @@
     try {
       await navigator.clipboard.writeText(roomLink());
       appendSystem("Room link copied");
+      window.VixExperience.toast("Room link copied. Invite your friends!");
     } catch {
       appendSystem(roomLink());
     }
@@ -885,6 +904,7 @@
   }
 
   function updateRoundHud() {
+    window.VixExperience.observe(state.players.get(state.localId), state.room, state.round);
     roundTimeEl.textContent = formatTime(state.round.secondsRemaining);
     if (state.round.phase === "intermission") {
       const winner = state.round.lastWinner || {};
@@ -913,6 +933,7 @@
       changed = true;
     }
     state.events = state.events.slice(0, 8);
+    while (state.seenEvents.size > 256) state.seenEvents.delete(state.seenEvents.values().next().value);
     if (changed) renderEvents();
   }
 
@@ -956,7 +977,7 @@
 
   function loadMutedNames() {
     try {
-      const raw = JSON.parse(localStorage.getItem(MUTE_KEY) || "[]");
+      const raw = JSON.parse(preferences.getItem(MUTE_KEY) || "[]");
       return new Set(Array.isArray(raw) ? raw.filter((n) => typeof n === "string") : []);
     } catch {
       return new Set();
@@ -965,7 +986,7 @@
 
   function saveMutedNames() {
     try {
-      localStorage.setItem(MUTE_KEY, JSON.stringify([...mutedNames]));
+      preferences.setItem(MUTE_KEY, JSON.stringify([...mutedNames]));
     } catch {
       // localStorage may be unavailable (private mode); muting stays in-memory.
     }
@@ -1024,8 +1045,17 @@
     chatLog.scrollTop = chatLog.scrollHeight;
   }
 
+  function resetMovement() {
+    state.keys = { up: false, down: false, left: false, right: false };
+    resetTouchInput();
+  }
+
+  window.addEventListener("blur", resetMovement);
+  document.addEventListener("vix:overlay", resetMovement);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) resetMovement(); });
+
   function sendInput(force = false) {
-    if (state.spectator) return;
+    if (!state.joined || state.spectator) return;
     const key = JSON.stringify(state.keys);
     if (!force && key === state.lastInputSent) return;
     state.lastInputSent = key;
@@ -1137,6 +1167,8 @@
   }
 
   window.addEventListener("keydown", (event) => {
+    if (document.querySelector("dialog[open]")) return;
+    if (event.key !== "Escape" && event.target.closest?.("button, a, summary")) return;
     if (event.target === chatInput || event.target === nameInput || event.target === roomInput) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -1149,6 +1181,7 @@
       }
       return;
     }
+    if (!state.joined) return;
     if (event.key === "Escape" && !settingsPanel.classList.contains("hidden")) {
       event.preventDefault();
       setSettingsOpen(false);
@@ -1254,10 +1287,48 @@
     sendJoin();
   });
 
+  document.getElementById("leaveBtn").addEventListener("click", () => {
+    resetMovement();
+    send({ type: "leave" });
+    const old = state.ws;
+    state.ws = null;
+    old?.close(1000, "left match");
+    clearTimeout(state.reconnectTimer);
+    sessionPreferences.removeItem(resumeKey(state.room));
+    window.VixExperience.flush();
+    state.joined = state.pendingJoin = state.pendingSpectate = state.spectator = false;
+    state.localId = null;
+    state.spectatorTarget = null;
+    state.lastSnapshotId = 0;
+    state.lastLocalScore = null;
+    state.lastInputSent = "";
+    state.players.clear();
+    state.renderPlayers.clear();
+    state.events = [];
+    state.seenEvents.clear();
+    state.floaters = [];
+    state.particles = [];
+    state.trails = [];
+    chatLog.replaceChildren();
+    eventFeed.replaceChildren();
+    leaderboardEl.replaceChildren();
+    playersEl.textContent = scoreEl.textContent = "0";
+    document.body.classList.remove("spectating", "show-chat", "show-panels", "chat-focused");
+    document.body.classList.add("in-lobby");
+    spectatorBar.classList.add("hidden");
+    setSettingsOpen(false);
+    hideRoundSummary();
+    roundBanner.classList.add("hidden");
+    joinPanel.classList.remove("hidden");
+    connect();
+    refreshRooms();
+    refreshLeaderboardPreview();
+    nameInput.focus({ preventScroll: true });
+  });
+
   spectatorJoinBtn?.addEventListener("click", () => {
     haptic(10);
     // Convert an active spectator into a real player with a plain join.
-    state.spectator = false;
     state.pendingSpectate = false;
     state.pendingJoin = true;
     sendJoin();
@@ -1305,7 +1376,7 @@
   soundBtn.addEventListener("click", () => {
     haptic(8);
     state.soundEnabled = !state.soundEnabled;
-    localStorage.setItem("vix.sound", state.soundEnabled ? "on" : "off");
+    preferences.setItem("vix.sound", state.soundEnabled ? "on" : "off");
     if (state.soundEnabled) {
       ensureAudio();
       playTone(520, 0.08, "sine");
@@ -1316,7 +1387,7 @@
   effectsBtn.addEventListener("click", () => {
     haptic(6);
     state.reducedEffects = !state.reducedEffects;
-    localStorage.setItem("vix.effects", state.reducedEffects ? "reduced" : "full");
+    preferences.setItem("vix.effects", state.reducedEffects ? "reduced" : "full");
     if (state.reducedEffects) {
       state.floaters = [];
       state.particles = [];
@@ -1339,7 +1410,7 @@
     hideRoundSummary();
     haptic(6);
   });
-  document.querySelectorAll(".ping-button").forEach((button) => {
+  document.querySelectorAll(".ping-button[data-ping]").forEach((button) => {
     button.addEventListener("click", () => sendQuickPing(button.dataset.ping || "Ping"));
   });
 
@@ -1593,6 +1664,18 @@
     }
   }
 
+  document.getElementById("spectatorNextBtn").addEventListener("click", () => {
+    const ids = [...state.renderPlayers.keys()];
+    state.spectatorTarget = ids[(ids.indexOf(state.spectatorTarget) + 1) % ids.length] || null;
+  });
+  document.getElementById("spectatorLeaderBtn").addEventListener("click", () => { state.spectatorTarget = null; });
+
+  function spectatorFocus() {
+    const player = state.renderPlayers.get(state.spectatorTarget) || leaderRenderPlayer();
+    document.getElementById("spectatorTargetLabel").textContent = player ? `Watching ${player.name || "Player"}` : "Waiting for players";
+    return player;
+  }
+
   function leaderRenderPlayer() {
     let best = null;
     for (const rp of state.renderPlayers.values()) {
@@ -1612,7 +1695,7 @@
     const local = state.renderPlayers.get(state.localId);
     // Spectators have no local player, so the camera trails the current
     // leader (highest score) to keep the action in frame.
-    const focus = local || (state.spectator ? leaderRenderPlayer() : null);
+    const focus = local || (state.spectator ? spectatorFocus() : null);
     if (focus) {
       state.camera.x += (focus.x - state.camera.x) * 0.12;
       state.camera.y += (focus.y - state.camera.y) * 0.12;
@@ -1636,7 +1719,7 @@
 
     const zone = state.controlZone;
     if (zone) {
-      const pulse = 0.5 + Math.sin((now - state.startedAt) / 520) * 0.12;
+      const pulse = state.reducedEffects ? 0.5 : 0.5 + Math.sin((now - state.startedAt) / 520) * 0.12;
       ctx.beginPath();
       ctx.fillStyle = `rgba(122,245,155,${0.12 + pulse * 0.04})`;
       ctx.strokeStyle = "rgba(122,245,155,0.58)";
@@ -1681,7 +1764,7 @@
     }
 
     for (const orb of state.orbs) {
-      const t = (now - state.startedAt) / 450 + Number(String(orb.id || "0").replace(/\D/g, "")) * 0.3;
+      const t = (state.reducedEffects ? 0 : (now - state.startedAt) / 450) + Number(String(orb.id || "0").replace(/\D/g, "")) * 0.3;
       const radius = 10 + Math.sin(t) * 2 + (orb.value > 5 ? 3 : 0);
       ctx.beginPath();
       ctx.shadowColor = orb.color || "#66ccff";
@@ -1702,7 +1785,7 @@
     }
 
     for (const powerup of state.powerups) {
-      const t = (now - state.startedAt) / 380;
+      const t = state.reducedEffects ? 0 : (now - state.startedAt) / 380;
       const size = 15 + Math.sin(t) * 2;
       ctx.save();
       ctx.translate(powerup.x, powerup.y);
@@ -1761,7 +1844,7 @@
         ctx.beginPath();
         ctx.strokeStyle = "rgba(201,167,255,0.34)";
         ctx.lineWidth = 2;
-        ctx.arc(p.x, p.y, 74 + Math.sin(now / 180) * 4, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, 74 + (state.reducedEffects ? 0 : Math.sin(now / 180) * 4), 0, Math.PI * 2);
         ctx.stroke();
       }
 
@@ -1775,8 +1858,10 @@
     drawFloaters(now);
     drawParticles(now);
     ctx.restore();
-    drawObjectiveMarker(viewW, viewH, left, top);
-    drawMinimap(viewW, viewH);
+    if (state.joined) {
+      drawObjectiveMarker(viewW, viewH, left, top);
+      drawMinimap(viewW, viewH);
+    }
 
     requestAnimationFrame(render);
   }

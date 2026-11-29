@@ -11,6 +11,23 @@ new identities while that table is full; idle entries expire after ten minutes.
 Display-name and chat limits are byte budgets; Unicode characters are preserved
 whole, and control/bidirectional formatting characters are removed.
 
+## Player experience
+
+- Responsive lobby with room invitations, live room discovery and leaderboard preview.
+- Keyboard/touch play guide, fullscreen and a spectator camera that can follow
+  the leader or cycle through players.
+- Device-local personal best, points gained, completed rounds, wins and six
+  achievements. Round IDs prevent duplicate milestones after resync/reload.
+  These are personal milestones, not authenticated server rankings.
+- Explicit leave releases the player immediately; transient disconnects retain
+  the existing reconnect grace. Reconnect bearer tokens use tab-scoped session
+  storage; preferences and personal progress use local storage with a fallback.
+- Bounded offline asset cache and a connection-recovery page. Live APIs and
+  arbitrary asset query strings are never cached.
+
+The current delivery plan is [docs/PRODUCT_PLAN.md](docs/PRODUCT_PLAN.md).
+The latest audit is [docs/security-review-2026-11-29.md](docs/security-review-2026-11-29.md).
+
 ## Quick Start
 
 ```bash

@@ -1,12 +1,16 @@
-const CACHE_VERSION = "vix-arena-pwa-spectator-20260706";
+const CACHE_VERSION = "vix-arena-pwa-journey-20261129";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const STATIC_ASSETS = [
-  "/styles.css?v=spectator-20260706",
-  "/app.js?v=spectator-20260706",
+  "/styles.css?v=journey-20261129",
+  "/app.js?v=journey-20261129",
+  "/preferences.js?v=journey-20261129",
+  "/experience.js?v=journey-20261129",
+  "/offline.html",
   "/manifest.json",
   "/icons/icon.svg",
   "/icons/maskable.svg"
 ];
+const STATIC_URLS = new Set(STATIC_ASSETS.map((asset) => new URL(asset, self.location.origin).href));
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -34,17 +38,20 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname === "/ws" || url.pathname.startsWith("/api/") || url.pathname === "/health" || url.pathname === "/ready" || url.pathname === "/metrics") return;
 
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request).catch(() => caches.match("/")));
+    event.respondWith(fetch(request).catch(() => caches.match("/offline.html")));
     return;
   }
-
+  // Exact asset URLs bound the cache even when visitors request arbitrary
+  // query strings or future same-origin endpoints containing personal data.
+  if (!STATIC_URLS.has(url.href)) return;
   event.respondWith(
     caches.match(request).then((cached) => {
       if (cached) return cached;
-      return fetch(request).then((response) => {
+      return fetch(request).then(async (response) => {
         if (!response || response.status !== 200 || response.type !== "basic") return response;
         const copy = response.clone();
-        caches.open(STATIC_CACHE).then((cache) => cache.put(request, copy));
+        const cache = await caches.open(STATIC_CACHE);
+        await cache.put(request, copy);
         return response;
       });
     })

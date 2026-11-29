@@ -8,12 +8,16 @@
     <title>VixArena Docs</title>
     <link rel="manifest" href="/manifest.json">
     <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/styles.css?v=spectator-20260706">
+    <link rel="stylesheet" href="/styles.css?v=journey-20261129">
   </head>
   <body class="docs-page">
     <main class="doc">
       <h1>VixArena</h1>
-      <p>VixArena is a minimalist real-time 2D multiplayer arena built with a C++ backend. Vix.cpp was installed and evaluated on this VPS, then a Boost.Beast production fallback was used because the available Vix HTTP listener did not bind localhost-only. The app keeps authoritative in-memory game state, fills solo arenas with server-side bots, accepts WebSocket input and abilities, broadcasts snapshots at 20 ticks/sec, persists completed matches to PostgreSQL, and serves a plain browser canvas frontend with PWA metadata, a room browser, lobby leaderboard preview, round summary overlay, settings drawer, an objective HUD, minimap, danger zones, edge target markers, score popups, FPS and snapshot-rate indicators, quick pings, sound toggle, reduced-effects mode, and touch controls.</p>
+      <p>Jump into a three-minute multiplayer arena. Collect orbs, outplay rivals with dash, shield and magnet, and fight for the control zone. Play against bots, invite friends with a room link or follow the action as a spectator.</p>
+
+      <h2>Your arena journey</h2>
+      <p>Use “How to play” for a keyboard and touch guide. Your best score, points gained, completed rounds, wins and six achievements are saved in this browser. They are personal milestones, separate from public server rankings. Settings includes fullscreen, achievements and “Leave match”; leaving frees your player slot immediately.</p>
+      <p>Room codes are invitations, not authentication. Anyone with a code can join. Display names are not reserved identities. Reconnect tokens stay in the current tab’s session storage; sound and effects preferences stay on your device. If browser storage is unavailable, the game continues with temporary preferences. Live play needs a connection; the offline page helps you reconnect.</p>
 
       <h2>Controls</h2>
       <ul>
@@ -66,6 +70,9 @@
       <pre><code>{"type":"ability","ability":"magnet"}</code></pre>
       <pre><code>{"type":"chat","message":"salut"}</code></pre>
       <pre><code>{"type":"ping","t":1710000000000}</code></pre>
+
+      <pre><code>{"type":"leave"}</code></pre>
+      <p>Explicit leave returns a <code>left</code> acknowledgement and releases your player immediately. Every round includes a unique <code>id</code> so reconnects and snapshot resynchronization do not duplicate personal milestones.</p>
 
       <h2>Server messages</h2>
       <pre><code>{"type":"welcome","protocolVersion":2,"serverTimeMs":1779035000000,"id":"p-1","room":"duel-room","features":["snapshot_delta"],"world":{"width":2000,"height":1200,"obstacles":[]}}</code></pre>

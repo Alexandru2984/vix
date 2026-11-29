@@ -14,6 +14,8 @@
   --danger: #ff7aa8;
 }
 
+[hidden] { display: none !important; }
+
 * {
   box-sizing: border-box;
 }
@@ -1615,3 +1617,87 @@ body.docs-page {
 .doc a {
   color: var(--accent);
 }
+
+/* Lobby and personal progression */
+body.in-lobby .objective-hud,
+body.in-lobby .ability-bar,
+body.in-lobby .quick-pings,
+body.in-lobby .leaderboard-panel,
+body.in-lobby .events-panel,
+body.in-lobby .chat-panel,
+body.in-lobby .mobile-actions,
+body.in-lobby .touch-stick { display: none; }
+.join-panel {
+  left: 50%;
+  top: clamp(10px, 4vh, 36px);
+  transform: translateX(-50%);
+  width: min(760px, calc(100% - 36px));
+  max-height: calc(100% - 48px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr);
+  gap: 24px;
+  padding: 26px;
+  border-radius: 18px;
+  background: linear-gradient(130deg, rgba(20, 31, 44, 0.98), rgba(12, 17, 26, 0.98));
+  box-shadow: 0 24px 90px #0009;
+}
+.lobby-main, .lobby-aside { min-width: 0; }
+.lobby-aside { padding-left: 24px; border-left: 1px solid var(--line); }
+.eyebrow { color: var(--accent); font-size: 12px; font-weight: 750; letter-spacing: 0.12em; }
+.join-panel h2 { margin: 8px 0; font-size: clamp(26px, 3vw, 34px); letter-spacing: -0.04em; }
+.lobby-intro { margin: 8px 0 18px; color: #bac8d8; font-size: 16px; line-height: 1.55; }
+.challenge-title { margin: 12px 0; font-size: 26px; letter-spacing: -0.035em; line-height: 1.15; }
+.personal-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 18px 0; }
+.personal-stats > div { min-width: 0; padding: 14px 8px; border: 1px solid var(--line); border-radius: 10px; background: #66ccff08; }
+.personal-stats strong { display: block; color: var(--accent); font-size: 24px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.personal-stats span { display: block; color: #bac8d8; font-size: 12px; margin-top: 6px; line-height: 1.4; }
+.secondary-button { width: 100%; min-height: 44px; margin-bottom: 8px; background: #66ccff0a; color: var(--text); border: 1px solid #66ccff44; font-size: 14px; }
+.room-privacy, .local-note { color: var(--muted); font-size: 13px; line-height: 1.55; margin: 12px 0; }
+.controls-details { margin: 16px 0; font-size: 14px; }
+.controls-details summary { cursor: pointer; min-height: 44px; display: list-item; padding: 12px 0; color: var(--text); }
+.controls-details .instructions { font-size: 14px; line-height: 1.7; }
+.join-panel label { font-size: 14px; }
+.join-panel input { font-size: 16px; min-width: 0; }
+.join-panel button, .settings-grid button, .settings-grid a { min-height: 44px; font-size: 14px; }
+kbd { font: inherit; font-size: 0.85em; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; color: var(--text); }
+.arena-dialog { width: min(740px, calc(100vw - 28px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 24px; border: 1px solid #66ccff55; border-radius: 18px; color: var(--text); background: #101925; font-size: 16px; line-height: 1.6; touch-action: pan-y; }
+.arena-dialog::backdrop { background: #03080dcc; backdrop-filter: blur(8px); }
+.dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.dialog-heading h2 { font-size: clamp(22px, 4vw, 30px); line-height: 1.2; letter-spacing: -0.03em; }
+.arena-dialog button { min-height: 44px; font-size: 14px; }
+.dialog-heading button { flex-shrink: 0; }
+.guide-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 20px 0; }
+.guide-grid article { padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: #ffffff04; }
+.guide-grid h3 { color: var(--accent); font-size: 18px; margin-bottom: 6px; }
+.guide-grid p { color: #bac8d8; }
+.dialog-primary { width: 100%; }
+.achievement-list { padding: 0; list-style: none; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.achievement { padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
+.achievement strong, .achievement span, .achievement em { display: block; }
+.achievement span { color: #bac8d8; font-size: 14px; margin: 6px 0; }
+.achievement em { color: var(--muted); font-size: 13px; font-style: normal; }
+.achievement.earned { background: #7af59b0a; border-color: #7af59b66; }
+.achievement.earned em { color: var(--good); }
+.experience-toast { position: fixed; z-index: 100; top: max(80px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); max-width: min(460px, calc(100vw - 28px)); padding: 14px 20px; border: 1px solid #7af59b66; border-radius: 12px; background: #101f29f5; color: #dfffe9; font-size: 14px; text-align: center; box-shadow: 0 8px 40px #0008; pointer-events: none; }
+.settings-panel { max-height: calc(100% - 90px); overflow: auto; touch-action: pan-y; }
+.spectator-bar { max-width: calc(100% - 20px); flex-wrap: wrap; justify-content: center; }
+.spectator-bar button { min-height: 44px; font-size: 14px; }
+@media (max-width: 600px) {
+  .join-panel { top: 10px; max-height: calc(100% - 20px); width: calc(100% - 20px); grid-template-columns: 1fr; padding: 20px; gap: 20px; }
+  .lobby-aside { padding: 18px 0 0; border-left: 0; border-top: 1px solid var(--line); }
+  .lobby-aside .challenge-title { font-size: 24px; }
+  .lobby-aside .lobby-intro { margin-bottom: 10px; }
+  .personal-stats { margin: 12px 0; }
+  .guide-grid, .achievement-list { grid-template-columns: 1fr; }
+  .arena-dialog { padding: 18px; }
+  .spectator-bar span { width: 100%; text-align: center; font-size: 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+body.in-lobby .metrics > span:not(#status), body.in-lobby #effectsBtn { display: none; }
+body.in-lobby .topbar { flex-direction: row; align-items: center; }
+body.in-lobby .metrics { width: auto; flex: 0 1 auto; }

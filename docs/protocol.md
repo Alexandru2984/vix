@@ -2,6 +2,14 @@
 
 Current protocol version: `2`
 
+Each `round` object now includes a unique opaque `id`, stable across snapshots
+and reconnects and replaced when the next round starts or a room is recreated.
+It is suitable for deduplicating browser milestones, not for authentication.
+
+Send `{"type":"leave"}` to release a player/spectator immediately without the
+disconnect grace period. The server acknowledges with `{"type":"left",...}`;
+the WebSocket stays available for a fresh `join`. Repeating `leave` is safe.
+
 VixArena uses JSON over WebSocket at `/ws`. The server remains backward compatible with v1 clients that only understand full `snapshot` messages.
 
 ## Negotiation

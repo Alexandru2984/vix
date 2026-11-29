@@ -9,14 +9,14 @@
     <link rel="manifest" href="/manifest.json">
     <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="/icons/maskable.svg">
-    <link rel="stylesheet" href="/styles.css?v=spectator-20260706">
+    <link rel="stylesheet" href="/styles.css?v=journey-20261129">
   </head>
-  <body>
+  <body class="in-lobby">
     <main class="shell">
       <section class="topbar">
         <div>
           <h1>VixArena</h1>
-          <p>Real-time C++ multiplayer sandbox</p>
+          <p>Collect. Dash. Outplay.</p>
         </div>
         <div class="metrics">
           <span id="status" class="pill">offline</span>
@@ -34,7 +34,7 @@
       </section>
 
       <section class="arena-wrap">
-        <canvas id="arena" width="1280" height="720"></canvas>
+        <canvas id="arena" width="1280" height="720" aria-label="Live multiplayer arena. Use WASD or arrow keys to move; Space to dash, Shift for shield, E for magnet."></canvas>
         <div id="roundBanner" class="round-banner hidden"></div>
         <section id="roundSummary" class="round-summary hidden" aria-labelledby="roundSummaryTitle" aria-live="polite">
           <div class="round-summary-head">
@@ -80,12 +80,17 @@
         </section>
 
         <div id="spectatorBar" class="spectator-bar hidden" role="status">
-          <span>Spectating</span>
+          <span id="spectatorTargetLabel">Following leader</span>
+          <button id="spectatorNextBtn" type="button">Next player</button>
+          <button id="spectatorLeaderBtn" type="button">Leader</button>
           <button id="spectatorJoinBtn" type="button">Join match</button>
         </div>
 
         <section id="joinPanel" class="join-panel" aria-labelledby="joinTitle">
+          <div class="lobby-main">
+          <p class="eyebrow">THE ARENA IS YOURS</p>
           <h2 id="joinTitle">Join arena</h2>
+          <p class="lobby-intro">Three minutes. A world of rivals. Make every orb count.</p>
           <label for="nameInput">Display name</label>
           <div class="join-row">
             <input id="nameInput" maxlength="18" autocomplete="nickname" placeholder="Guest">
@@ -98,6 +103,7 @@
           </div>
           <p id="joinError" class="join-error hidden" role="alert"></p>
           <button id="watchBtn" class="watch-button" type="button">Watch this room</button>
+          <button id="guideBtn" class="secondary-button" type="button">How to play</button>
           <section class="room-browser" aria-labelledby="roomBrowserTitle">
             <div class="room-browser-head">
               <h3 id="roomBrowserTitle">Rooms</h3>
@@ -122,16 +128,29 @@
               <li>No completed rounds yet</li>
             </ol>
           </section>
-          <div class="instructions">
-            <span>WASD / arrow keys to move</span>
-            <span>Touch joystick on mobile</span>
-            <span>Collect orbs for points</span>
-            <span>Grab violet boosts for speed</span>
-            <span>Hold the green zone for passive score</span>
-            <span>Avoid red danger zones</span>
-            <span>Dash into rivals to steal points</span>
-            <span>Enter to chat</span>
-            <span>Esc to unfocus chat</span>
+          <p class="room-privacy">Room links are invitations. Anyone with the code can join.</p>
+          </div>
+          <div class="lobby-aside">
+            <span class="eyebrow">YOUR NEXT CHALLENGE</span>
+            <h3 class="challenge-title">Chase your personal best.</h3>
+            <p class="lobby-intro">Play solo against bots or bring your friends. No account needed.</p>
+            <div class="personal-stats" aria-label="Progress on this device">
+              <div><strong data-progress="best">0</strong><span>Best score</span></div>
+              <div><strong data-progress="rounds">0</strong><span>Rounds finished</span></div>
+              <div><strong data-progress="wins">0</strong><span>Wins</span></div>
+            </div>
+            <button id="lobbyProgressBtn" class="secondary-button" type="button">Your achievements</button>
+            <p class="local-note">Personal progress stays in this browser. Server rankings are separate.</p>
+            <details class="controls-details">
+              <summary>Quick controls</summary>
+              <div class="instructions">
+                <span><kbd>WASD</kbd> / arrow keys to move</span>
+                <span><kbd>Space</kbd> Dash · <kbd>Shift</kbd> Shield · <kbd>E</kbd> Magnet</span>
+                <span>Touch joystick and ability buttons on mobile</span>
+                <span><kbd>Enter</kbd> Chat · <kbd>Esc</kbd> Close chat</span>
+              </div>
+            </details>
+            <a class="top-link" href="/docs">Game guide and rules</a>
           </div>
         </section>
 
@@ -147,7 +166,7 @@
 
         <section class="chat-panel">
           <div id="chatLog" class="chat-log"></div>
-          <input id="chatInput" maxlength="220" placeholder="Message">
+          <input id="chatInput" maxlength="220" placeholder="Message" aria-label="Chat message">
         </section>
 
         <section id="settingsPanel" class="settings-panel hidden" aria-labelledby="settingsTitle">
@@ -159,6 +178,10 @@
             <button id="settingsSoundBtn" type="button">Sound off</button>
             <button id="settingsEffectsBtn" type="button">FX on</button>
             <button id="settingsCopyRoomBtn" type="button">Copy room link</button>
+            <button id="settingsProgressBtn" type="button">Achievements</button>
+            <button id="settingsGuideBtn" type="button">How to play</button>
+            <button id="fullscreenBtn" type="button">Fullscreen</button>
+            <button id="leaveBtn" type="button">Leave match</button>
             <a id="settingsStatsLink" href="/stats">Open stats</a>
           </div>
           <p id="settingsRoomLabel">Room public</p>
@@ -177,6 +200,32 @@
         </div>
       </section>
     </main>
-    <script src="/app.js?v=spectator-20260706"></script>
+    <dialog id="guideDialog" class="arena-dialog" aria-labelledby="guideTitle">
+      <div class="dialog-heading"><h2 id="guideTitle">Make your first round count</h2><button type="button" data-close-dialog>Close</button></div>
+      <p>Score as many points as you can in a three-minute round. The highest score wins.</p>
+      <div class="guide-grid">
+        <article><h3>Collect and explore</h3><p>Move with WASD, arrow keys or the touch joystick. Pick up glowing orbs. Every three orbs complete a quest for bonus points.</p></article>
+        <article><h3>Make your move</h3><p>Dash with Space to steal points from rivals. Shield with Shift to protect yourself. Use E for magnet and pull nearby orbs toward you.</p></article>
+        <article><h3>Control the zone</h3><p>The green circle earns points while you hold it. Red circles drain your score. Violet powerups give you a speed boost.</p></article>
+        <article><h3>Bring your crew</h3><p>Share a room link to play together. Watch a match before joining. Tap a sender in chat to mute them on this device.</p></article>
+      </div>
+      <p class="local-note">On mobile, use the on-screen ability buttons. Your movement stops when the tab loses focus.</p>
+      <button class="dialog-primary" type="button" data-close-dialog>Got it, let’s play</button>
+    </dialog>
+    <dialog id="progressDialog" class="arena-dialog" aria-labelledby="progressTitle">
+      <div class="dialog-heading"><h2 id="progressTitle">Your arena journey</h2><button type="button" data-close-dialog>Close</button></div>
+      <p>Personal milestones saved on this device. These are not verified server rankings.</p>
+      <div class="personal-stats">
+        <div><strong data-progress="best">0</strong><span>Best score</span></div>
+        <div><strong data-progress="points">0</strong><span>Points gained</span></div>
+        <div><strong data-progress="rounds">0</strong><span>Rounds finished</span></div>
+        <div><strong data-progress="wins">0</strong><span>Wins</span></div>
+      </div>
+      <ul id="achievementList" class="achievement-list"></ul>
+    </dialog>
+    <div id="experienceToast" class="experience-toast hidden" role="status" aria-live="polite"></div>
+    <script src="/preferences.js?v=journey-20261129"></script>
+    <script src="/experience.js?v=journey-20261129"></script>
+    <script src="/app.js?v=journey-20261129"></script>
   </body>
 </html>

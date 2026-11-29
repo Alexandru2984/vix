@@ -171,6 +171,30 @@ namespace
     require(!server.onOpen(overflow.connection), "duplicate close must not bypass global cap");
   }
 
+  void explicitLeaveReleasesPlayerAndRoom()
+  {
+    arena::GameServer server;
+    CapturedClient client;
+    require(server.onOpen(client.connection), "leave test client opens");
+    const auto join = R"({"type":"join","name":"Traveler","room":"leave-test"})";
+    server.onMessage(client.connection.get(), join);
+    const auto previousId = client.firstType("welcome")->at("id");
+    const auto previousRound = client.firstType("snapshot")->at("round").at("id");
+    require(!previousRound.get<std::string>().empty(), "round has a stable identity");
+    client.messages.clear();
+    server.onMessage(client.connection.get(), R"({"type":"leave"})");
+    require(client.sawType("left"), "leave is acknowledged");
+    requireEq(server.healthJson().value("humans", -1), 0, "explicit leave removes player immediately");
+    requireEq(server.healthJson().value("detachedHumans", -1), 0, "explicit leave does not consume a reconnect slot");
+    requireEq(server.healthJson().value("bots", -1), 0, "empty room bots leave");
+    server.onMessage(client.connection.get(), R"({"type":"leave"})");
+    client.messages.clear();
+    server.onMessage(client.connection.get(), join);
+    require(client.firstType("welcome")->at("id") != previousId, "rejoin gets a fresh player");
+    require(client.firstType("snapshot")->at("round").at("id") != previousRound, "recreated room has a new round identity");
+    server.onClose(client.connection.get());
+  }
+
   void worldBoundsCollisionsAndSpawnsAreStable()
   {
     arena::World world;
@@ -754,6 +778,7 @@ int main()
     run("Unicode boundaries remain serializable", unicodeBoundariesRemainSerializable);
     run("HTTP limiter exhaustion and memory bound", httpLimiterExhaustionAndMemoryBound);
     run("connection accounting is idempotent", connectionAccountingIsIdempotent);
+    run("explicit leave releases player and room", explicitLeaveReleasesPlayerAndRoom);
     run("world bounds, collisions, and spawns are stable", worldBoundsCollisionsAndSpawnsAreStable);
     run("protocol serializes player safely", protocolSerializesPlayerSafely);
     run("game server rejects bad payloads", gameServerRejectsBadPayloads);

@@ -45,3 +45,28 @@ test("registers service worker without caching realtime endpoints", async ({ pag
   expect(swSource).toContain('url.pathname.startsWith("/api/")');
   expect(swSource).toContain('url.pathname === "/metrics"');
 });
+
+test("offline navigation has a recovery page and cache rejects arbitrary URLs", async ({ page, context }) => {
+  await page.goto("/");
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+  await page.evaluate(async () => {
+    await fetch("/api/state");
+    await fetch("/styles.css?unbounded-cache-probe=1");
+  });
+  const cached = await page.evaluate(async () => {
+    const urls: string[] = [];
+    for (const name of await caches.keys()) {
+      for (const request of await (await caches.open(name)).keys()) urls.push(new URL(request.url).pathname + new URL(request.url).search);
+    }
+    return urls;
+  });
+  expect(cached).toContain("/offline.html");
+  expect(cached.some((url) => url.startsWith("/api/") || url.includes("unbounded-cache-probe"))).toBe(false);
+  await context.setOffline(true);
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "You’re offline" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Try connecting again" })).toBeVisible();
+  await context.setOffline(false);
+  await page.getByRole("link", { name: "Try connecting again" }).click();
+  await expect(page.locator("#joinPanel")).toBeVisible();
+});

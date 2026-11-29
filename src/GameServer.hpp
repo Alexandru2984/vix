@@ -112,6 +112,7 @@ namespace arena
 
     struct RoomState
     {
+      std::string roundId;
       std::vector<Orb> orbs;
       std::vector<Powerup> powerups;
       std::vector<Hazard> hazards;
@@ -181,6 +182,7 @@ namespace arena
     };
 
     void handleJoin(ClientConnection *session, const nlohmann::json &message);
+    void handleLeave(ClientConnection *session);
     void handleInput(ClientConnection *session, const nlohmann::json &message);
     void handleChat(ClientConnection *session, const nlohmann::json &message);
     void handlePing(ClientConnection *session, const nlohmann::json &message);

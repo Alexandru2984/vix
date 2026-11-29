@@ -365,6 +365,10 @@ namespace arena
     {
       handleJoin(session, message);
     }
+    else if (type == "leave")
+    {
+      handleLeave(session);
+    }
     else if (type == "input")
     {
       handleInput(session, message);
@@ -742,6 +746,31 @@ namespace arena
     }
   }
 
+  void GameServer::handleLeave(ClientConnection *session)
+  {
+    nlohmann::json left;
+    const std::string roomCode = session->roomCode;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      const auto it = sessionToPlayer_.find(session);
+      if (it != sessionToPlayer_.end())
+      {
+        const std::string id = it->second;
+        players_.erase(id);
+        sessionToPlayer_.erase(it);
+        left = {{"type", "player_left"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", id}, {"room", roomCode}};
+      }
+      spectators_.erase(session);
+      sessionProtocol_.erase(session);
+      if (humanCountLocked(roomCode) == 0)
+        removeBotsLocked(roomCode);
+      pruneEmptyRoomLocked(roomCode);
+    }
+    if (!left.empty())
+      broadcastRoom(roomCode, left);
+    send(session, {{"type", "left"}, {"protocolVersion", protocolVersion}, {"room", roomCode}});
+  }
+
   void GameServer::handleInput(ClientConnection *session, const nlohmann::json &message)
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1048,6 +1077,7 @@ namespace arena
     {
       const auto now = std::chrono::steady_clock::now();
       room.roundStartedAt = now;
+      room.roundId = makeResumeToken();
       room.intermissionUntil = now;
       ensureOrbsLocked(room);
       ensurePowerupsLocked(room);
@@ -1464,6 +1494,7 @@ namespace arena
   {
     room.intermission = false;
     room.roundStartedAt = now;
+    room.roundId = makeResumeToken();
     ++room.roundNumber;
     room.orbs.clear();
     ensureOrbsLocked(room);
@@ -2403,6 +2434,7 @@ namespace arena
     }
 
     return {
+        {"id", room.roundId},
         {"number", room.roundNumber},
         {"phase", phase},
         {"secondsRemaining", secondsRemaining},
