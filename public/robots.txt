@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /ws
+Disallow: /health
+Disallow: /ready
+Disallow: /metrics
+Sitemap: https://vix.micutu.com/sitemap.xml

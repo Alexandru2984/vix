@@ -284,6 +284,10 @@ namespace
       return "application/javascript; charset=utf-8";
     if (ext == ".json")
       return "application/json; charset=utf-8";
+    if (ext == ".txt")
+      return "text/plain; charset=utf-8";
+    if (ext == ".xml")
+      return "application/xml; charset=utf-8";
     if (ext == ".png")
       return "image/png";
     if (ext == ".svg")
