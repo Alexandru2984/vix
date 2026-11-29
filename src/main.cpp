@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "GameServer.hpp"
+#include "RateLimiter.hpp"
 #include "Utils.hpp"
 #include "Validation.hpp"
 
@@ -47,8 +48,6 @@ namespace
   constexpr std::chrono::seconds httpSessionTimeout{30};
   constexpr double httpRateLimitBurst = 180.0;
   constexpr double httpRateLimitRefillPerSecond = 12.0;
-  constexpr std::chrono::minutes httpRateLimitIdleTtl{10};
-
   struct AppConfig
   {
     std::set<std::string> allowedOrigins;
@@ -56,81 +55,7 @@ namespace
     bool wsCompression{true};
   };
 
-  struct HttpRateLimitBucket
-  {
-    double tokens{0.0};
-    std::chrono::steady_clock::time_point lastRefill{std::chrono::steady_clock::now()};
-  };
-
-  class HttpRateLimiter
-  {
-  public:
-    void configure(double burst, double refillPerSecond, std::vector<std::string> benchmarkIps = {}, double benchmarkBurst = 0.0, double benchmarkRefillPerSecond = 0.0)
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      burst_ = std::max(1.0, burst);
-      refillPerSecond_ = std::max(0.1, refillPerSecond);
-      benchmarkIps_ = std::move(benchmarkIps);
-      benchmarkBurst_ = std::max(burst_, benchmarkBurst > 0.0 ? benchmarkBurst : burst_);
-      benchmarkRefillPerSecond_ = std::max(refillPerSecond_, benchmarkRefillPerSecond > 0.0 ? benchmarkRefillPerSecond : refillPerSecond_);
-      buckets_.clear();
-    }
-
-    bool allow(const std::string &key)
-    {
-      const auto now = std::chrono::steady_clock::now();
-      std::lock_guard<std::mutex> lock(mutex_);
-      auto &bucket = buckets_[key.empty() ? "unknown" : key];
-      const bool benchmark = std::find(benchmarkIps_.begin(), benchmarkIps_.end(), key) != benchmarkIps_.end();
-      const double burst = benchmark ? benchmarkBurst_ : burst_;
-      const double refillPerSecond = benchmark ? benchmarkRefillPerSecond_ : refillPerSecond_;
-      const double elapsed = std::chrono::duration<double>(now - bucket.lastRefill).count();
-      if (bucket.tokens <= 0.0)
-      {
-        bucket.tokens = burst;
-      }
-      bucket.tokens = std::min(burst, bucket.tokens + elapsed * refillPerSecond);
-      bucket.lastRefill = now;
-      if (bucket.tokens < 1.0)
-      {
-        cleanupLocked(now);
-        return false;
-      }
-      bucket.tokens -= 1.0;
-      cleanupLocked(now);
-      return true;
-    }
-
-  private:
-    void cleanupLocked(std::chrono::steady_clock::time_point now)
-    {
-      if (buckets_.size() < 4096)
-      {
-        return;
-      }
-      for (auto it = buckets_.begin(); it != buckets_.end();)
-      {
-        if (now - it->second.lastRefill > httpRateLimitIdleTtl)
-        {
-          it = buckets_.erase(it);
-        }
-        else
-        {
-          ++it;
-        }
-      }
-    }
-
-    std::mutex mutex_;
-    std::unordered_map<std::string, HttpRateLimitBucket> buckets_;
-    double burst_{httpRateLimitBurst};
-    double refillPerSecond_{httpRateLimitRefillPerSecond};
-    std::vector<std::string> benchmarkIps_;
-    double benchmarkBurst_{httpRateLimitBurst};
-    double benchmarkRefillPerSecond_{httpRateLimitRefillPerSecond};
-  };
-
-  HttpRateLimiter gHttpRateLimiter;
+  arena::HttpRateLimiter gHttpRateLimiter;
   std::atomic<std::uint64_t> gHttpResponsesTotal{0};
   std::atomic<std::uint64_t> gHttpDynamicRequestsTotal{0};
   std::atomic<std::uint64_t> gHttpRateLimitRejectionsTotal{0};
@@ -1120,6 +1045,7 @@ int runServer(bool migrateOnly)
     return 0;
   }
   arena::GameServer::Limits gameLimits;
+  gameLimits.maxConnections = static_cast<std::size_t>(std::clamp(envInt(fileEnv, "MAX_CONNECTIONS", 2048), 1, 65536));
   gameLimits.maxPlayersPerRoom = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_PLAYERS_PER_ROOM", static_cast<int>(gameLimits.maxPlayersPerRoom))));
   gameLimits.maxActiveRooms = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_ACTIVE_ROOMS", static_cast<int>(gameLimits.maxActiveRooms))));
   gameLimits.maxConnectionsPerIp = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_CONNECTIONS_PER_IP", static_cast<int>(gameLimits.maxConnectionsPerIp))));

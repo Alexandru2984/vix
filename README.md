@@ -4,6 +4,13 @@ VixArena is a real-time 2D multiplayer arena deployed at `https://vix.micutu.com
 
 The production service binds to `127.0.0.1` and is exposed through Nginx and Cloudflare. Operational endpoints such as `/ready` and `/metrics` are intended for localhost/Nginx-local access in production.
 
+The HTTP rate limiter has a bounded table of 4,096 client identities and refuses
+new identities while that table is full; idle entries expire after ten minutes.
+`MAX_CONNECTIONS` caps accepted WebSocket connections across all addresses
+(default 2,048, configurable from 1 to 65,536). The per-IP cap still applies.
+Display-name and chat limits are byte budgets; Unicode characters are preserved
+whole, and control/bidirectional formatting characters are removed.
+
 ## Quick Start
 
 ```bash

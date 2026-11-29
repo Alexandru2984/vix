@@ -29,6 +29,7 @@ namespace arena
   public:
     struct Limits
     {
+      std::size_t maxConnections{2048};
       std::size_t maxPlayersPerRoom{64};
       std::size_t maxActiveRooms{128};
       std::size_t maxConnectionsPerIp{16};

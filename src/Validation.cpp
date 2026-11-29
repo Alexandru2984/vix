@@ -13,34 +13,44 @@ namespace arena
       out.reserve(std::min(input.size(), maxLen));
 
       bool lastWasSpace = false;
-      for (unsigned char c : input)
+      for (std::size_t i = 0; i < input.size();)
       {
-        if (out.size() >= maxLen)
+        const auto c = static_cast<unsigned char>(input[i]);
+        std::size_t bytes = 1;
+        unsigned int point = c;
+        bool valid = true;
+        if (c >= 0x80)
         {
+          bytes = c >= 0xC2 && c <= 0xDF ? 2 : c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
+          valid = bytes != 0 && i + bytes <= input.size();
+          point = bytes == 2 ? c & 0x1F : bytes == 3 ? c & 0x0F : c & 0x07;
+          for (std::size_t j = 1; valid && j < bytes; ++j)
+          {
+            const auto next = static_cast<unsigned char>(input[i + j]);
+            valid = (next & 0xC0) == 0x80;
+            point = (point << 6) | (next & 0x3F);
+          }
+          valid = valid && (bytes != 2 || point >= 0x80) && (bytes != 3 || point >= 0x800) &&
+                  (bytes != 4 || point >= 0x10000) && point <= 0x10FFFF && !(point >= 0xD800 && point <= 0xDFFF);
+        }
+        // Strip control/bidi formatting characters that can disguise names.
+        if (!valid || point < 32 || (point >= 0x7F && point <= 0x9F) ||
+            (point >= 0x200B && point <= 0x200F) || (point >= 0x202A && point <= 0x202E) ||
+            (point >= 0x2066 && point <= 0x2069) || (bytes == 1 && std::isspace(c)))
+        {
+          if (!lastWasSpace && !out.empty() && out.size() < maxLen)
+          {
+            out.push_back(' ');
+            lastWasSpace = true;
+          }
+          i += valid ? bytes : 1;
+          continue;
+        }
+        // Bounds are in bytes, but a Unicode scalar must be copied atomically.
+        if (out.size() + bytes > maxLen)
           break;
-        }
-
-        if (c < 32 || c == 127)
-        {
-          if (!lastWasSpace && !out.empty())
-          {
-            out.push_back(' ');
-            lastWasSpace = true;
-          }
-          continue;
-        }
-
-        if (std::isspace(c))
-        {
-          if (!lastWasSpace && !out.empty())
-          {
-            out.push_back(' ');
-            lastWasSpace = true;
-          }
-          continue;
-        }
-
-        out.push_back(static_cast<char>(c));
+        out.append(input, i, bytes);
+        i += bytes;
         lastWasSpace = false;
       }
 

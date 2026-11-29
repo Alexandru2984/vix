@@ -18,6 +18,7 @@
 
 #include "GameServer.hpp"
 #include "Protocol.hpp"
+#include "RateLimiter.hpp"
 #include "Utils.hpp"
 #include "Validation.hpp"
 #include "World.hpp"
@@ -101,6 +102,73 @@ namespace
     requireEq(arena::sanitizeChatMessage("hi\x01\x02 there"), std::string("hi there"), "control characters should be replaced by one space");
     requireEq(arena::sanitizeDisplayName(std::string(80, 'a')).size(), arena::maxNameLength, "display name should be capped");
     requireEq(arena::sanitizeChatMessage(std::string(400, 'b')).size(), arena::maxChatLength, "chat message should be capped");
+  }
+
+  void unicodeBoundariesRemainSerializable()
+  {
+    for (const std::string glyph : {"ș", "界", "😀"})
+    {
+      for (std::size_t prefix = 14; prefix < 19; ++prefix)
+      {
+        const auto name = arena::sanitizeDisplayName(std::string(prefix, 'a') + glyph);
+        require(name.size() <= arena::maxNameLength, "Unicode name must fit byte budget");
+        require(!nlohmann::json{{"name", name}}.dump().empty(), "truncated name must remain valid UTF-8");
+        const auto text = arena::sanitizeChatMessage(std::string(219, 'a') + glyph);
+        require(!nlohmann::json{{"text", text}}.dump().empty(), "truncated chat must remain valid UTF-8");
+      }
+    }
+    requireEq(arena::sanitizeDisplayName("A\xE2\x80\xAE" "B"), std::string("A B"), "bidi controls must not disguise names");
+    require(!nlohmann::json{{"name", arena::sanitizeDisplayName("bad\xFF\xC0\xAF")}}.dump().empty(), "invalid local text must be cleaned");
+    arena::GameServer server;
+    CapturedClient client;
+    require(server.onOpen(client.connection), "Unicode client opens");
+    server.onMessage(client.connection.get(), nlohmann::json{{"type", "join"}, {"name", std::string(17, 'a') + "😀"}}.dump());
+    require(client.sawType("welcome"), "Unicode boundary join must not throw");
+  }
+
+  void httpLimiterExhaustionAndMemoryBound()
+  {
+    arena::HttpRateLimiter limiter;
+    limiter.configure(2, 1, {"benchmark"}, 4, 2);
+    const auto now = arena::HttpRateLimiter::Clock::now();
+    require(limiter.allow("client", now), "first request allowed");
+    require(limiter.allow("client", now), "last burst token allowed");
+    for (int i = 0; i < 10; ++i)
+      require(!limiter.allow("client", now), "zero tokens must never reset the burst");
+    require(!limiter.allow("client", now + std::chrono::milliseconds(500)), "fractional refill cannot fund a request");
+    require(limiter.allow("client", now + std::chrono::seconds(1)), "elapsed time refills exactly one token");
+    for (int i = 0; i < 4; ++i)
+      require(limiter.allow("benchmark", now), "benchmark allowance is independent");
+    require(!limiter.allow("benchmark", now), "benchmark budget also exhausts");
+    limiter.configure(1, 1);
+    for (std::size_t i = 0; i < arena::HttpRateLimiter::maxBuckets; ++i)
+      require(limiter.allow(std::to_string(i), now), "table accepts bounded identities");
+    require(!limiter.allow("overflow", now), "new keys fail closed when full");
+    require(limiter.allow("0", now + std::chrono::seconds(1)), "existing key still refills when full");
+    require(limiter.allow("overflow", now + std::chrono::minutes(11)), "idle identities expire");
+  }
+
+  void connectionAccountingIsIdempotent()
+  {
+    arena::GameServer::Limits limits;
+    limits.maxConnectionsPerIp = 1;
+    limits.maxConnections = 2;
+    arena::GameServer server({}, "", {}, limits);
+    CapturedClient one, refused, other, overflow;
+    one.connection->remoteAddress = refused.connection->remoteAddress = "198.51.100.1";
+    other.connection->remoteAddress = "198.51.100.2";
+    overflow.connection->remoteAddress = "198.51.100.3";
+    require(server.onOpen(one.connection), "first client opens");
+    require(server.onOpen(one.connection), "duplicate registration is idempotent");
+    require(!server.onOpen(refused.connection), "same IP at limit is refused");
+    server.onClose(refused.connection.get());
+    require(!server.onOpen(refused.connection), "refused teardown must not release another slot");
+    require(server.onOpen(other.connection), "second distinct IP opens");
+    require(!server.onOpen(overflow.connection), "global cap applies across IPs");
+    server.onClose(one.connection.get());
+    server.onClose(one.connection.get());
+    require(server.onOpen(refused.connection), "legitimate close releases slot once");
+    require(!server.onOpen(overflow.connection), "duplicate close must not bypass global cap");
   }
 
   void worldBoundsCollisionsAndSpawnsAreStable()
@@ -683,6 +751,9 @@ int main()
   try
   {
     run("validation cleans and caps text", validationCleansAndCapsText);
+    run("Unicode boundaries remain serializable", unicodeBoundariesRemainSerializable);
+    run("HTTP limiter exhaustion and memory bound", httpLimiterExhaustionAndMemoryBound);
+    run("connection accounting is idempotent", connectionAccountingIsIdempotent);
     run("world bounds, collisions, and spawns are stable", worldBoundsCollisionsAndSpawnsAreStable);
     run("protocol serializes player safely", protocolSerializesPlayerSafely);
     run("game server rejects bad payloads", gameServerRejectsBadPayloads);

@@ -215,6 +215,15 @@ namespace arena
   bool GameServer::onOpen(const std::shared_ptr<ClientConnection> &session)
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!session)
+      return false;
+    if (sessionAbuse_.contains(session.get()))
+      return true;
+    if (sessionAbuse_.size() >= limits_.maxConnections)
+    {
+      ++totalRejectedConnections_;
+      return false;
+    }
     const std::string ip = session ? session->remoteAddress : "";
     if (!ip.empty() && connectionsByIp_[ip] >= maxConnectionsForIpLocked(ip))
     {
@@ -243,11 +252,10 @@ namespace arena
     {
       std::lock_guard<std::mutex> lock(mutex_);
       auto it = sessionToPlayer_.find(session);
-      auto abuseIt = sessionAbuse_.find(session);
-      if (abuseIt != sessionAbuse_.end())
-      {
-        sessionAbuse_.erase(abuseIt);
-      }
+      // Failed handshakes and refused connections were never registered.
+      // Their teardown must not free a slot belonging to another connection.
+      if (sessionAbuse_.erase(session) == 0)
+        return;
       if (session && !session->remoteAddress.empty())
       {
         auto ipIt = connectionsByIp_.find(session->remoteAddress);
@@ -393,7 +401,7 @@ namespace arena
     auto it = sessionAbuse_.find(session);
     if (it == sessionAbuse_.end())
     {
-      return true;
+      return false;
     }
 
     const auto now = std::chrono::steady_clock::now();
