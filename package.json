@@ -28,7 +28,7 @@
   "homepage": "https://github.com/Alexandru2984/vix#readme",
   "devDependencies": {
     "@axe-core/playwright": "^4.11.3",
-    "@playwright/test": "^1.60.0",
+    "@playwright/test": "^1.65.1",
     "ws": "^8.22.0"
   },
   "engines": {
