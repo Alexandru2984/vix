@@ -4,6 +4,7 @@ import { expectNoHorizontalOverflow, joinArena, saveViewportScreenshot } from ".
 
 test("lobby and play guide fit the viewport and restore keyboard focus", async ({ page }, testInfo) => {
   await page.goto("/");
+  await expect(page.locator("#experienceToast")).toBeHidden();
   await expectNoHorizontalOverflow(page);
   await saveViewportScreenshot(page, testInfo, `lobby-${testInfo.project.name}`);
   await page.locator("#guideBtn").focus();

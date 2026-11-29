@@ -1,10 +1,10 @@
-const CACHE_VERSION = "vix-arena-pwa-journey-20261129";
+const CACHE_VERSION = "vix-arena-pwa-journey-20261129b";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const STATIC_ASSETS = [
-  "/styles.css?v=journey-20261129",
-  "/app.js?v=journey-20261129",
-  "/preferences.js?v=journey-20261129",
-  "/experience.js?v=journey-20261129",
+  "/styles.css?v=journey-20261129b",
+  "/app.js?v=journey-20261129b",
+  "/preferences.js?v=journey-20261129b",
+  "/experience.js?v=journey-20261129b",
   "/offline.html",
   "/manifest.json",
   "/icons/icon.svg",

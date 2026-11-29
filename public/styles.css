@@ -1682,6 +1682,7 @@ kbd { font: inherit; font-size: 0.85em; border: 1px solid var(--line); border-bo
 .achievement.earned { background: #7af59b0a; border-color: #7af59b66; }
 .achievement.earned em { color: var(--good); }
 .experience-toast { position: fixed; z-index: 100; top: max(80px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); max-width: min(460px, calc(100vw - 28px)); padding: 14px 20px; border: 1px solid #7af59b66; border-radius: 12px; background: #101f29f5; color: #dfffe9; font-size: 14px; text-align: center; box-shadow: 0 8px 40px #0008; pointer-events: none; }
+.experience-toast.hidden { display: none; }
 .settings-panel { max-height: calc(100% - 90px); overflow: auto; touch-action: pan-y; }
 .spectator-bar { max-width: calc(100% - 20px); flex-wrap: wrap; justify-content: center; }
 .spectator-bar button { min-height: 44px; font-size: 14px; }
