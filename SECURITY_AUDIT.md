@@ -1,6 +1,7 @@
 # VixArena Security Audit
 
-Current review: [2026-11-29 findings and release verification](docs/security-review-2026-11-29.md).
+Current review: [2026-12-29](docs/security-review-2026-12-29.md). Previous review:
+[2026-11-29 findings and release verification](docs/security-review-2026-11-29.md).
 The sections below retain historical audit evidence; use the current review
 for the latest defects, remediation and outstanding controls.
 
