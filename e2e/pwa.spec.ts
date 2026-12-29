@@ -37,6 +37,26 @@ test("without a connection a recovery page appears, and only that is cached", as
   await expect(page.locator("#playBtn")).toBeVisible();
 });
 
+test("scripts and styles are cached by version", async ({ page, request }) => {
+  const local: { path: string; cache: string }[] = [];
+  page.on("response", (response) => local.push({ path: new URL(response.url()).pathname, cache: response.headers()["cache-control"] ?? "" }));
+  await page.goto("/");
+  await expect(page.locator("#boardRows, #boardEmpty").first()).toBeAttached();
+  await page.waitForLoadState("networkidle");
+  const code = local.filter(({ path }) => /\.(js|css)$/.test(path) && path !== "/sw.js");
+  expect(code.length).toBeGreaterThan(12);
+  for (const { path, cache } of code) {
+    expect(path).toMatch(/^\/v\/[0-9a-f]{16}\/(js\/\w+\.js|styles\.css)$/);
+    expect(cache).toContain("immutable");
+  }
+  // The proxy in front of production allows bursts of 30 requests.
+  expect(local.length).toBeLessThan(30);
+  // A page from before a deploy still gets working files, but does not keep them.
+  const stale = await request.get(`/v/${"0".repeat(16)}/js/main.js`);
+  expect([stale.status(), stale.headers()["cache-control"]]).toEqual([200, "no-cache"]);
+  expect((await request.get(`/v/${"0".repeat(16)}/docs`)).status()).toBe(404);
+});
+
 test("updates reach returning visitors", async ({ request }) => {
   for (const path of ["/", "/sw.js", "/styles.css", "/js/main.js"]) {
     const response = await request.get(path);

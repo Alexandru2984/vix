@@ -12,6 +12,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -56,6 +57,9 @@ namespace
   };
 
   arena::HttpRateLimiter gHttpRateLimiter;
+  // Path prefix for the client's scripts and styles, e.g. "/v/0123456789abcdef".
+  // Set once before the server starts to accept connections.
+  std::string gAssetPrefix;
   std::atomic<std::uint64_t> gHttpResponsesTotal{0};
   std::atomic<std::uint64_t> gHttpDynamicRequestsTotal{0};
   std::atomic<std::uint64_t> gHttpRateLimitRejectionsTotal{0};
@@ -320,6 +324,31 @@ namespace
 
     const auto mismatch = std::mismatch(canonicalRoot.begin(), canonicalRoot.end(), canonicalPath.begin(), canonicalPath.end());
     return mismatch.first == canonicalRoot.end();
+  }
+
+  // FNV-1a over names and contents of everything a page links to by version.
+  std::string assetPrefix(const std::filesystem::path &publicRoot)
+  {
+    std::vector<std::filesystem::path> files{publicRoot / "styles.css"};
+    std::error_code ec;
+    for (const auto &entry : std::filesystem::directory_iterator(publicRoot / "js", ec))
+    {
+      files.push_back(entry.path());
+    }
+    std::sort(files.begin(), files.end());
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (const auto &file : files)
+    {
+      std::string content;
+      readFile(file, content);
+      for (const unsigned char byte : file.filename().string() + '\n' + content)
+      {
+        hash = (hash ^ byte) * 1099511628211ULL;
+      }
+    }
+    std::ostringstream prefix;
+    prefix << "/v/" << std::hex << std::setw(16) << std::setfill('0') << hash;
+    return prefix.str();
   }
 
   bool safeTarget(std::string_view target)
@@ -883,7 +912,32 @@ namespace
       return header == "*" || header.find(etag) != std::string_view::npos;
     }
 
-    static std::string staticFileEtag(const std::filesystem::path &path, std::uintmax_t size)
+    // Maps "/v/VERSION/js/main.js" to "/js/main.js". Returns whether VERSION is
+    // the current one; other versions get the current file without long caching.
+    static bool stripAssetPrefix(std::string &target)
+    {
+      const auto rest = target.starts_with("/v/") ? target.find('/', 3) : std::string::npos;
+      if (rest == std::string::npos || (target.compare(rest, 4, "/js/") != 0 && target.compare(rest, std::string::npos, "/styles.css") != 0))
+      {
+        return false;
+      }
+      const bool current = target.compare(0, rest, gAssetPrefix) == 0;
+      target.erase(0, rest);
+      return current;
+    }
+
+    static void linkVersionedAssets(std::string &html)
+    {
+      for (const std::string_view link : {"\"/js/", "\"/styles.css\""})
+      {
+        for (auto at = html.find(link); at != std::string::npos; at = html.find(link, at + gAssetPrefix.size() + link.size()))
+        {
+          html.insert(at + 1, gAssetPrefix);
+        }
+      }
+    }
+
+    static std::string staticFileEtag(const std::filesystem::path &path, std::uintmax_t size, std::string_view version)
     {
       std::error_code ec;
       const auto mtime = std::filesystem::last_write_time(path, ec);
@@ -893,12 +947,13 @@ namespace
       }
       const auto stamp = static_cast<std::uint64_t>(mtime.time_since_epoch().count());
       std::ostringstream tag;
-      tag << "\"" << std::hex << stamp << "-" << size << "\"";
+      tag << "\"" << std::hex << stamp << "-" << size << version << "\"";
       return tag.str();
     }
 
-    void serveFile(const std::string &target, http::response<http::string_body> &res)
+    void serveFile(std::string target, http::response<http::string_body> &res)
     {
+      const bool immutable = stripAssetPrefix(target);
       if (!safeTarget(target))
       {
         res = makeResponse(req_, http::status::bad_request, "bad request", "text/plain; charset=utf-8");
@@ -941,6 +996,7 @@ namespace
         std::string page;
         if (accept != req_.end() && accept->value().find("text/html") != std::string_view::npos && readFile(publicRoot / "404.html", page))
         {
+          linkVersionedAssets(page);
           res = makeResponse(req_, http::status::not_found, std::move(page), "text/html; charset=utf-8");
           return;
         }
@@ -964,12 +1020,14 @@ namespace
         return;
       }
 
-      // Pages, scripts and styles form one release: always revalidate them (a
-      // 304 when unchanged) so that a deploy never mixes old and new modules.
+      // Pages always revalidate and link to scripts and styles by content
+      // version, so these can be cached for good and a deploy never mixes two
+      // releases. The offline page must work with the plain, precached address.
       const auto extension = path.extension();
       const bool media = extension == ".woff2" || extension == ".png" || extension == ".svg";
-      const std::string cacheControl = media ? "public, max-age=86400" : "no-cache";
-      const std::string etag = staticFileEtag(path, size);
+      const bool page = extension == ".html" && path.filename() != "offline.html";
+      const std::string cacheControl = immutable ? "public, max-age=31536000, immutable" : media ? "public, max-age=86400" : "no-cache";
+      const std::string etag = staticFileEtag(path, size, page ? gAssetPrefix : "");
       if (!etag.empty())
       {
         if (const auto match = req_.find(http::field::if_none_match); match != req_.end() && etagMatches(match->value(), etag))
@@ -986,6 +1044,10 @@ namespace
       {
         res = makeResponse(req_, http::status::not_found, "not found", "text/plain; charset=utf-8");
         return;
+      }
+      if (page)
+      {
+        linkVersionedAssets(body);
       }
 
       res = makeResponse(req_, http::status::ok, std::move(body), mimeType(path));
@@ -1088,6 +1150,7 @@ void runNetworkThread(asio::io_context &ioc)
 int runServer(bool migrateOnly)
 {
   const std::filesystem::path root = std::filesystem::current_path();
+  gAssetPrefix = assetPrefix(root / "public");
   const auto fileEnv = readDotEnv(root / ".env");
   const std::string appHost = envString(fileEnv, "APP_HOST", "127.0.0.1");
   const int appPort = envInt(fileEnv, "APP_PORT", 18080);

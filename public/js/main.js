@@ -420,4 +420,5 @@ const previous = readJson(session, activeKey);
 if (!redirecting && previous && typeof previous.room === "string" && performance.getEntriesByType("navigation")[0]?.type === "reload") enter(previous);
 else session.removeItem(activeKey);
 
-if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+// Registered late: its downloads must not compete with the first page load.
+if ("serviceWorker" in navigator) setTimeout(() => navigator.serviceWorker.register("/sw.js").catch(() => {}), 3000);
