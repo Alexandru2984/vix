@@ -317,6 +317,9 @@ LIMIT $1
     if (!readConnection_ || !readConnection_->is_open())
     {
       readConnection_ = std::make_unique<pqxx::connection>(databaseUrl_);
+      // Reads run on network threads; a stuck query must not pin them.
+      pqxx::nontransaction tx(*readConnection_);
+      tx.exec("SET statement_timeout = '3s'");
     }
     return *readConnection_;
   }

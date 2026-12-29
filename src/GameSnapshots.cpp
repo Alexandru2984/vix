@@ -56,12 +56,6 @@ namespace arena
 
   nlohmann::json GameServer::snapshotDeltaLocked(const nlohmann::json &current, const nlohmann::json &previous, std::uint64_t baseSnapshotId) const
   {
-    const auto players = collectionDelta(current.value("players", nlohmann::json::array()), previous.value("players", nlohmann::json::array()));
-    const auto orbs = collectionDelta(current.value("orbs", nlohmann::json::array()), previous.value("orbs", nlohmann::json::array()));
-    const auto powerups = collectionDelta(current.value("powerups", nlohmann::json::array()), previous.value("powerups", nlohmann::json::array()));
-    const auto hazards = collectionDelta(current.value("hazards", nlohmann::json::array()), previous.value("hazards", nlohmann::json::array()));
-    const auto events = collectionDelta(current.value("events", nlohmann::json::array()), previous.value("events", nlohmann::json::array()));
-
     nlohmann::json delta = {
         {"type", "snapshot_delta"},
         {"protocolVersion", protocolVersion},
@@ -70,17 +64,20 @@ namespace arena
         {"tick", current.value("tick", 0ULL)},
         {"full", false},
         {"room", current.value("room", "public")},
-        {"serverTimeMs", current.value("serverTimeMs", unixTimeMs())},
-        {"players", players.at("upserts")},
-        {"removedPlayers", players.at("removed")},
-        {"orbs", orbs.at("upserts")},
-        {"removedOrbs", orbs.at("removed")},
-        {"powerups", powerups.at("upserts")},
-        {"removedPowerups", powerups.at("removed")},
-        {"hazards", hazards.at("upserts")},
-        {"removedHazards", hazards.at("removed")},
-        {"events", events.at("upserts")},
-        {"removedEvents", events.at("removed")}};
+        {"serverTimeMs", current.value("serverTimeMs", unixTimeMs())}};
+
+    static constexpr std::pair<const char *, const char *> collections[] = {
+        {"players", "removedPlayers"},
+        {"orbs", "removedOrbs"},
+        {"powerups", "removedPowerups"},
+        {"hazards", "removedHazards"},
+        {"events", "removedEvents"}};
+    for (const auto &[key, removedKey] : collections)
+    {
+      auto [upserts, removed] = collectionDelta(current, previous, key);
+      delta[key] = std::move(upserts);
+      delta[removedKey] = std::move(removed);
+    }
 
     if (current.value("controlZone", nlohmann::json::object()) != previous.value("controlZone", nlohmann::json::object()))
     {

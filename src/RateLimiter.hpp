@@ -10,7 +10,9 @@
 namespace arena
 {
   // A depleted bucket must stay depleted until time, never another request,
-  // replenishes it. New identities fail closed when the bounded table is full.
+  // replenishes it. When the bounded table is full, buckets that have already
+  // refilled are dropped (they carry no debt, so nothing is forgiven); if every
+  // bucket still owes tokens, new identities fail closed.
   class HttpRateLimiter
   {
   public:
@@ -27,6 +29,7 @@ namespace arena
       benchmarkRefill_ = std::max(refill_, benchmarkRefill);
       buckets_.clear();
       lastCleanup_ = {};
+      lastEviction_ = {};
     }
 
     bool allow(const std::string &key, Clock::time_point now = Clock::now())
@@ -49,6 +52,11 @@ namespace arena
       auto it = buckets_.find(key);
       if (it == buckets_.end())
       {
+        if (buckets_.size() >= maxBuckets && now - lastEviction_ >= std::chrono::seconds(1))
+        {
+          evictRefilled(now);
+          lastEviction_ = now;
+        }
         if (buckets_.size() >= maxBuckets)
           return false;
         it = buckets_.emplace(key, Bucket{burst, now}).first;
@@ -69,9 +77,22 @@ namespace arena
       double tokens;
       Clock::time_point lastRefill;
     };
+    void evictRefilled(Clock::time_point now)
+    {
+      for (auto it = buckets_.begin(); it != buckets_.end();)
+      {
+        const double elapsed = std::chrono::duration<double>(now - it->second.lastRefill).count();
+        if (it->second.tokens + elapsed * refill_ >= burst_)
+          it = buckets_.erase(it);
+        else
+          ++it;
+      }
+    }
+
     std::mutex mutex_;
     std::unordered_map<std::string, Bucket> buckets_;
     Clock::time_point lastCleanup_{};
+    Clock::time_point lastEviction_{};
     double burst_{180.0};
     double refill_{12.0};
     double benchmarkBurst_{180.0};

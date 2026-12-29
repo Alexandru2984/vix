@@ -20,7 +20,7 @@ const child = spawn(binary, [], {
   cwd: root,
   env: { ...process.env, APP_HOST: "127.0.0.1", APP_PORT: String(port), PUBLIC_URL: base,
     ALLOWED_ORIGINS: base, ALLOW_MISSING_ORIGIN: "false", DATABASE_URL: "", DATA_DIR: data,
-    BENCHMARK_SOURCE_IPS: "", MAX_CONNECTIONS_PER_IP: "1", MAX_CONNECTIONS: "2",
+    BENCHMARK_SOURCE_IPS: "", MAX_CONNECTIONS_PER_IP: "1", MAX_CONNECTIONS: "3",
     HTTP_RATE_LIMIT_BURST: "1", HTTP_RATE_LIMIT_REFILL_PER_SECOND: "0.1" },
   stdio: ["ignore", "ignore", "pipe"]
 });
@@ -76,9 +76,22 @@ try {
   const pong = next(other, "pong");
   other.send(JSON.stringify({ type: "ping", t: 123 }));
   assert.equal((await pong).t, 123);
+  const subscriber = await open("2001:db8:1:1::1");
   await expectRefused("198.51.100.3");
+  other.terminate();
+  await delay(200);
+  // One slot is free again, so only the per-subscriber cap can refuse this.
+  await expectRefused("2001:db8:1:1::2");
+  subscriber.send("[".repeat(4000));
+  assert.equal((await next(subscriber, "error")).message, "invalid JSON object");
+  const page = await fetch(base);
+  for (const [name, value] of [["cross-origin-opener-policy", "same-origin"], ["x-frame-options", "DENY"], ["x-content-type-options", "nosniff"]])
+    assert.equal(page.headers.get(name), value, `${name} must be set`);
+  assert.match(page.headers.get("content-security-policy"), /object-src 'none'; base-uri 'none'; form-action 'none'/);
+  const revalidated = await fetch(base, { headers: { "If-None-Match": `W/${page.headers.get("etag")}` } });
+  assert.equal(revalidated.status, 304, "a proxy-weakened ETag must still revalidate");
   assert.equal(child.exitCode, null, "hostile inputs must not stop server");
-  console.log("security regression ok: HTTP exhaustion, Unicode, rejected teardown, global WebSocket cap");
+  console.log("security regression ok: HTTP exhaustion, Unicode, rejected teardown, global WebSocket cap, IPv6 /64 budget, headers, revalidation");
 } finally {
   for (const ws of sockets) ws.terminate();
   const exited = new Promise((resolve) => child.once("close", resolve));

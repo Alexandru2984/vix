@@ -16,6 +16,8 @@ namespace arena
     CloseFn close;
     std::atomic<bool> open{true};
     std::string remoteAddress;
+    // Budget identity derived from remoteAddress (see clientAddressKey).
+    std::string addressKey;
     std::string roomCode{"public"};
   };
 
@@ -37,6 +39,9 @@ namespace arena
     // Bearer token that lets a reconnecting client reclaim this player
     // while it is detached (disconnected but within the resume grace).
     std::string resumeToken;
+    // Budget identity of the client holding this slot, kept while detached so
+    // disconnected players still count against whoever created them.
+    std::string ownerKey;
     std::chrono::steady_clock::time_point disconnectedAt{};
     bool bot{false};
 
@@ -60,7 +65,6 @@ namespace arena
     std::weak_ptr<ClientConnection> session;
     std::chrono::steady_clock::time_point lastSeen;
     std::chrono::steady_clock::time_point lastInput;
-    std::chrono::steady_clock::time_point lastChat;
     std::chrono::steady_clock::time_point lastHazardHit;
     std::chrono::steady_clock::time_point speedBoostUntil;
     std::chrono::steady_clock::time_point dashReadyAt;

@@ -255,7 +255,6 @@ namespace arena
     bot.y = y;
     bot.lastSeen = now;
     bot.lastInput = now;
-    bot.lastChat = now;
     bot.speedBoostUntil = now;
     bot.dashReadyAt = now + std::chrono::milliseconds(700 + static_cast<int>((n % 4) * 220));
     bot.shieldUntil = now;
@@ -396,7 +395,7 @@ namespace arena
     ++room.totalRoundsCompleted;
     ++totalRoundsCompleted_;
     recordRoundLocked(room, roomCode);
-    savePersistentStateLocked();
+    stateDirty_ = !stateFile_.empty();
     addEventLocked("round_end", room.lastWinnerName + " won round " + std::to_string(room.roundNumber) + " with " + std::to_string(room.lastWinnerScore) + " points", roomCode);
   }
 

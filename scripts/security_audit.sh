@@ -57,8 +57,8 @@ require_text 'MAX_ACTIVE_ROOMS=128' README.md
 require_text 'MAX_ACTIVE_ROOMS' src/main.cpp
 require_text 'canCreateRoomLocked' src/GameServer.cpp
 require_text 'pruneEmptyRoomLocked' src/GameServer.cpp
-require_text 'maxPersistentStateBytes_' src/GameServer.cpp
-require_text 'maxPersistentLeaderboardEntries_' src/GameServer.cpp
+require_text 'maxPersistentStateBytes_' src/GameHistory.cpp
+require_text 'maxPersistentLeaderboardEntries_' src/GameHistory.cpp
 require_text 'maxMigrationFileBytes' src/Persistence.cpp
 require_text 'maxMigrationFiles' src/Persistence.cpp
 require_text 'RUN_DATABASE_MIGRATIONS' src/main.cpp

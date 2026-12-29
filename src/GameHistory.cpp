@@ -111,45 +111,38 @@ namespace arena
     }
   }
 
-  void GameServer::savePersistentStateLocked() const
+  std::string GameServer::persistentStateLocked() const
   {
     if (stateFile_.empty())
     {
-      return;
+      return {};
     }
+    const nlohmann::json state = {
+        {"schemaVersion", 1},
+        {"service", "vix-arena"},
+        {"updatedAt", isoTimestampUtc()},
+        {"leaderboard", leaderboardJsonLocked(maxPersistentLeaderboardEntries_).at("entries")},
+        {"matches", matchesJsonLocked(matchHistoryLimit_).at("matches")}};
+    return state.dump(2) + '\n';
+  }
 
+  // Runs without the game mutex so a slow disk never stalls the simulation.
+  void GameServer::writePersistentState(const std::string &payload) const
+  {
     try
     {
       std::filesystem::create_directories(dataDir_);
       const std::filesystem::path tmp = stateFile_.string() + ".tmp";
-      nlohmann::json state = {
-          {"schemaVersion", 1},
-          {"service", "vix-arena"},
-          {"updatedAt", isoTimestampUtc()},
-          {"leaderboard", leaderboardJsonLocked(maxPersistentLeaderboardEntries_).at("entries")},
-          {"matches", matchesJsonLocked(matchHistoryLimit_).at("matches")}};
-
       {
         std::ofstream out(tmp, std::ios::trunc);
-        if (!out)
+        out << payload;
+        if (!out.flush())
         {
-          std::cerr << "failed to open persistent state temp file: " << tmp << '\n';
+          std::cerr << "failed to write persistent state temp file: " << tmp << '\n';
           return;
         }
-        out << state.dump(2) << '\n';
       }
-
-      std::error_code ec;
-      std::filesystem::rename(tmp, stateFile_, ec);
-      if (ec)
-      {
-        std::filesystem::remove(stateFile_, ec);
-        std::filesystem::rename(tmp, stateFile_, ec);
-      }
-      if (ec)
-      {
-        std::cerr << "failed to replace persistent state file " << stateFile_ << ": " << ec.message() << '\n';
-      }
+      std::filesystem::rename(tmp, stateFile_);
     }
     catch (const std::exception &e)
     {
@@ -235,7 +228,11 @@ namespace arena
       matchHistory_.pop_back();
     }
 
-    if (persistence_ && persistence_->enabled())
+    // Idle tabs would otherwise add rows every three minutes, forever.
+    const bool played = std::any_of(players_.begin(), players_.end(), [&roomCode](const auto &entry)
+                                    { return !entry.second.bot && entry.second.roomCode == roomCode &&
+                                             (entry.second.roundOrbPickups > 0 || entry.second.roundAbilitiesUsed > 0); });
+    if (played && persistence_ && persistence_->enabled())
     {
       persistence_->enqueueMatch(dbRecord);
     }

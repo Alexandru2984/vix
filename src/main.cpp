@@ -479,9 +479,13 @@ namespace
         "img-src 'self' data:; "
         "worker-src 'self'; "
         "manifest-src 'self'; "
-        "base-uri 'self'; "
+        "object-src 'none'; "
+        "base-uri 'none'; "
+        "form-action 'none'; "
         "frame-ancestors 'none'";
     res.set("Content-Security-Policy", contentSecurityPolicy);
+    res.set("Cross-Origin-Opener-Policy", "same-origin");
+    res.set("Cross-Origin-Resource-Policy", "same-origin");
     res.keep_alive(req.keep_alive());
     res.body() = std::move(body);
     res.prepare_payload();
@@ -520,6 +524,11 @@ namespace
         websocket::permessage_deflate pmd;
         pmd.server_enable = true;
         pmd.compLevel = 3;
+        // Snapshots are about 1 KiB, so a 4 KiB window keeps the ratio while
+        // cutting per-connection zlib state to a fraction of the default.
+        pmd.server_max_window_bits = 12;
+        pmd.client_max_window_bits = 12;
+        pmd.memLevel = 4;
         ws_.set_option(pmd);
       }
       beast::error_code ec;
@@ -779,7 +788,7 @@ namespace
         {
           clientAddress = endpoint.address().to_string();
         }
-        if (!gHttpRateLimiter.allow(clientAddress))
+        if (!gHttpRateLimiter.allow(arena::clientAddressKey(clientAddress)))
         {
           ++gHttpRateLimitRejectionsTotal;
           res = makeResponse(req_, http::status::too_many_requests, "rate limit", "text/plain; charset=utf-8");
@@ -852,6 +861,13 @@ namespace
       auto sp = std::make_shared<http::response<http::string_body>>(std::move(res));
       http::async_write(stream_, *sp, [self, sp](beast::error_code ec, std::size_t)
                         { self->onWrite(ec, sp->need_eof()); });
+    }
+
+    // Proxies that recompress a response weaken its validator to W/"...", and
+    // clients may send several; compare weakly as RFC 9110 requires here.
+    static bool etagMatches(std::string_view header, const std::string &etag)
+    {
+      return header == "*" || header.find(etag) != std::string_view::npos;
     }
 
     static std::string staticFileEtag(const std::filesystem::path &path, std::uintmax_t size)
@@ -928,7 +944,7 @@ namespace
       const std::string etag = staticFileEtag(path, size);
       if (!etag.empty())
       {
-        if (const auto match = req_.find(http::field::if_none_match); match != req_.end() && std::string(match->value()) == etag)
+        if (const auto match = req_.find(http::field::if_none_match); match != req_.end() && etagMatches(match->value(), etag))
         {
           res = makeResponse(req_, http::status::not_modified, "", mimeType(path));
           res.set(http::field::etag, etag);
@@ -1024,6 +1040,23 @@ namespace
   };
 }
 
+// One failing handler must not take the whole service down with it.
+void runNetworkThread(asio::io_context &ioc)
+{
+  while (true)
+  {
+    try
+    {
+      ioc.run();
+      return;
+    }
+    catch (const std::exception &e)
+    {
+      logJson("error", "network_handler_failed", {{"error", e.what()}});
+    }
+  }
+}
+
 int runServer(bool migrateOnly)
 {
   const std::filesystem::path root = std::filesystem::current_path();
@@ -1053,12 +1086,16 @@ int runServer(bool migrateOnly)
   gameLimits.maxPlayersPerRoom = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_PLAYERS_PER_ROOM", static_cast<int>(gameLimits.maxPlayersPerRoom))));
   gameLimits.maxActiveRooms = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_ACTIVE_ROOMS", static_cast<int>(gameLimits.maxActiveRooms))));
   gameLimits.maxConnectionsPerIp = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_CONNECTIONS_PER_IP", static_cast<int>(gameLimits.maxConnectionsPerIp))));
+  gameLimits.maxRoomsPerIp = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_ROOMS_PER_IP", static_cast<int>(gameLimits.maxRoomsPerIp))));
+  gameLimits.unjoinedTimeoutSeconds = std::max(5, envInt(fileEnv, "UNJOINED_TIMEOUT_SECONDS", gameLimits.unjoinedTimeoutSeconds));
   gameLimits.stalePlayerSeconds = std::max(1, envInt(fileEnv, "STALE_PLAYER_SECONDS", gameLimits.stalePlayerSeconds));
   gameLimits.resumeGraceSeconds = std::max(0, envInt(fileEnv, "RESUME_GRACE_SECONDS", gameLimits.resumeGraceSeconds));
   gameLimits.wsMessageBurst = std::max(1.0, envDouble(fileEnv, "WS_MESSAGE_BURST", gameLimits.wsMessageBurst));
   gameLimits.wsMessageRefillPerSecond = std::max(0.1, envDouble(fileEnv, "WS_MESSAGE_REFILL_PER_SECOND", gameLimits.wsMessageRefillPerSecond));
   gameLimits.maxInvalidMessagesPerConnection = static_cast<std::uint32_t>(std::max(1, envInt(fileEnv, "MAX_INVALID_MESSAGES_PER_CONNECTION", static_cast<int>(gameLimits.maxInvalidMessagesPerConnection))));
   gameLimits.benchmarkSourceIps = parseCsvList(envString(fileEnv, "BENCHMARK_SOURCE_IPS", ""));
+  for (std::string &ip : gameLimits.benchmarkSourceIps)
+    ip = arena::clientAddressKey(ip);
   gameLimits.benchmarkMaxPlayersPerRoom = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "BENCHMARK_MAX_PLAYERS_PER_ROOM", static_cast<int>(gameLimits.benchmarkMaxPlayersPerRoom))));
   gameLimits.benchmarkMaxConnectionsPerIp = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "BENCHMARK_MAX_CONNECTIONS_PER_IP", static_cast<int>(gameLimits.benchmarkMaxConnectionsPerIp))));
   gameLimits.benchmarkWsMessageBurst = std::max(gameLimits.wsMessageBurst, envDouble(fileEnv, "BENCHMARK_WS_MESSAGE_BURST", gameLimits.benchmarkWsMessageBurst));
@@ -1127,7 +1164,7 @@ int runServer(bool migrateOnly)
   const unsigned count = std::max(1u, std::thread::hardware_concurrency());
   threads.reserve(count);
   for (unsigned i = 0; i < count; ++i)
-    threads.emplace_back([&ioc] { ioc.run(); });
+    threads.emplace_back([&ioc] { runNetworkThread(ioc); });
   for (auto &thread : threads)
     thread.join();
 
@@ -1150,6 +1187,8 @@ int main(int argc, char **argv)
       std::cerr << "usage: vix-arena [--migrate-only]\n";
       return 2;
     }
+    // libpq has no connect timeout by default; an explicit setting still wins.
+    setenv("PGCONNECT_TIMEOUT", "5", 0);
     return runServer(migrateOnly);
   }
   catch (const std::exception &e)

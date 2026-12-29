@@ -33,6 +33,8 @@ namespace arena
       std::size_t maxPlayersPerRoom{64};
       std::size_t maxActiveRooms{128};
       std::size_t maxConnectionsPerIp{16};
+      std::size_t maxRoomsPerIp{4};
+      int unjoinedTimeoutSeconds{60};
       int stalePlayerSeconds{20};
       int resumeGraceSeconds{45};
       double wsMessageBurst{36.0};
@@ -113,6 +115,8 @@ namespace arena
     struct RoomState
     {
       std::string roundId;
+      // Budget identity of the client whose join created a private room.
+      std::string ownerKey;
       std::vector<Orb> orbs;
       std::vector<Powerup> powerups;
       std::vector<Hazard> hazards;
@@ -157,6 +161,25 @@ namespace arena
       double messageTokens{0.0};
       std::chrono::steady_clock::time_point lastRefill;
       std::uint32_t invalidMessages{0};
+      // Cooldowns live on the connection, not the player, so leaving and
+      // rejoining cannot reset them.
+      std::chrono::steady_clock::time_point lastChat;
+      double joinTokens{4.0};
+      std::chrono::steady_clock::time_point lastJoinRefill;
+      std::chrono::steady_clock::time_point idleSince;
+    };
+
+    struct AddressState
+    {
+      std::size_t connections{0};
+      double chatTokens{0.0};
+      std::chrono::steady_clock::time_point lastChatRefill;
+    };
+
+    struct CachedJson
+    {
+      std::chrono::steady_clock::time_point expiresAt;
+      nlohmann::json value;
     };
 
     using SessionPtr = std::shared_ptr<ClientConnection>;
@@ -183,6 +206,21 @@ namespace arena
 
     void handleJoin(ClientConnection *session, const nlohmann::json &message);
     void handleLeave(ClientConnection *session);
+    [[nodiscard]] bool consumeJoinTokenLocked(SessionAbuseState &abuse) const;
+    [[nodiscard]] bool consumeChatTokenLocked(const std::string &addressKey);
+    // Sends the state a freshly attached client needs and resets its baseline.
+    [[nodiscard]] nlohmann::json attachSnapshotLocked(ClientConnection *session, const std::string &roomCode);
+    [[nodiscard]] std::vector<nlohmann::json> chatHistoryLocked(const std::string &roomCode) const;
+    // Disconnected players keep a slot during the resume grace period. These
+    // reclaim such slots so that they can never lock out a live player.
+    void trimDetachedForOwnerLocked(const std::string &ownerKey);
+    bool evictOldestDetachedLocked(const std::string &roomCode);
+    bool evictAbandonedRoomLocked(const std::string &ownerKey = {});
+    [[nodiscard]] std::string roomAdmissionErrorLocked(const std::string &roomCode, const std::string &ownerKey);
+    [[nodiscard]] std::string uniqueNameLocked(const std::string &requested, const std::string &roomCode, std::uint64_t number) const;
+    void closeIdleSessionsLocked(std::chrono::steady_clock::time_point now);
+    void dispatchMessage(ClientConnection *session, const std::string &payload);
+    [[nodiscard]] nlohmann::json cachedQuery(const std::string &key, const std::function<nlohmann::json()> &query) const;
     void handleInput(ClientConnection *session, const nlohmann::json &message);
     void handleChat(ClientConnection *session, const nlohmann::json &message);
     void handlePing(ClientConnection *session, const nlohmann::json &message);
@@ -216,7 +254,8 @@ namespace arena
     void finishRoundLocked(RoomState &room, std::chrono::steady_clock::time_point now, const std::string &roomCode);
     void startNextRoundLocked(RoomState &room, std::chrono::steady_clock::time_point now, const std::string &roomCode);
     void loadPersistentStateLocked();
-    void savePersistentStateLocked() const;
+    [[nodiscard]] std::string persistentStateLocked() const;
+    void writePersistentState(const std::string &payload) const;
     void recordRoundLocked(RoomState &room, const std::string &roomCode);
     void pruneLeaderboardLocked();
     [[nodiscard]] MatchRecord matchRecordLocked(const RoomState &room, const std::string &endedAt, const std::string &roomCode) const;
@@ -276,7 +315,7 @@ namespace arena
     std::unordered_map<ClientConnection *, std::weak_ptr<ClientConnection>> spectators_;
     std::unordered_map<ClientConnection *, ClientProtocolState> sessionProtocol_;
     std::unordered_map<ClientConnection *, SessionAbuseState> sessionAbuse_;
-    std::unordered_map<std::string, std::size_t> connectionsByIp_;
+    std::unordered_map<std::string, AddressState> addresses_;
     std::unordered_map<std::string, std::deque<nlohmann::json>> chatHistoryByRoom_;
     std::unordered_map<std::string, RoomState> rooms_;
     std::unordered_map<std::string, LeaderboardEntry> leaderboard_;
@@ -285,6 +324,9 @@ namespace arena
     std::filesystem::path dataDir_;
     std::filesystem::path stateFile_;
     std::unique_ptr<PersistenceStore> persistence_;
+    bool stateDirty_{false};
+    mutable std::mutex queryCacheMutex_;
+    mutable std::unordered_map<std::string, CachedJson> queryCache_;
 
     std::atomic<bool> running_{false};
     std::thread tickThread_;
@@ -345,6 +387,13 @@ namespace arena
     static constexpr double controlZoneY_{600.0};
     static constexpr double controlZoneRadius_{150.0};
     static constexpr double controlPointsPerSecond_{2.0};
+    static constexpr int queryCacheSeconds_{5};
+    static constexpr std::size_t queryCacheLimit_{256};
+    static constexpr int chatCooldownMs_{800};
+    static constexpr double addressChatBurst_{8.0};
+    static constexpr double addressChatRefillPerSecond_{2.0};
+    static constexpr double joinBurst_{4.0};
+    static constexpr double joinRefillPerSecond_{0.5};
     static constexpr int roundDurationSeconds_{180};
     static constexpr int intermissionSeconds_{10};
     static constexpr std::size_t tickDurationSampleLimit_{512};

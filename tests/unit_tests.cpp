@@ -195,6 +195,208 @@ namespace
     server.onClose(client.connection.get());
   }
 
+  nlohmann::json joinMessage(const std::string &name, const std::string &room)
+  {
+    return {{"type", "join"}, {"name", name}, {"room", room}, {"protocolVersion", 2}, {"supports", {"snapshot_delta"}}};
+  }
+
+  void joinRoom(arena::GameServer &server, CapturedClient &client, const std::string &address, const std::string &name, const std::string &room)
+  {
+    client.connection->remoteAddress = address;
+    require(server.onOpen(client.connection), "client should open");
+    server.onMessage(client.connection.get(), joinMessage(name, room).dump());
+  }
+
+  std::string playerName(const CapturedClient &client)
+  {
+    const auto id = client.firstType("welcome")->at("id");
+    for (const auto &player : client.firstType("snapshot")->at("players"))
+    {
+      if (player.at("id") == id)
+        return player.at("name").get<std::string>();
+    }
+    return {};
+  }
+
+  void addressKeysGroupIpv6Subscribers()
+  {
+    requireEq(arena::clientAddressKey("198.51.100.7"), std::string("198.51.100.7"), "IPv4 is its own key");
+    requireEq(arena::clientAddressKey("::ffff:198.51.100.7"), std::string("198.51.100.7"), "mapped IPv4 matches plain IPv4");
+    requireEq(arena::clientAddressKey("2001:db8:1:2::1"), arena::clientAddressKey("2001:db8:1:2:ffff::9"), "one /64 is one client");
+    require(arena::clientAddressKey("2001:db8:1:2::1") != arena::clientAddressKey("2001:db8:1:3::1"), "different /64 networks stay separate");
+
+    arena::GameServer::Limits limits;
+    limits.maxConnectionsPerIp = 2;
+    arena::GameServer server({}, "", {}, limits);
+    std::vector<std::shared_ptr<arena::ClientConnection>> clients;
+    int accepted = 0;
+    for (int i = 1; i <= 6; ++i)
+    {
+      auto client = std::make_shared<arena::ClientConnection>();
+      client->remoteAddress = "2001:db8:1:1::" + std::to_string(i);
+      clients.push_back(client);
+      accepted += server.onOpen(client) ? 1 : 0;
+    }
+    requireEq(accepted, 2, "rotating addresses inside a /64 must not multiply the cap");
+  }
+
+  void saturatedLimiterRecoversWithoutForgivingDebt()
+  {
+    arena::HttpRateLimiter limiter;
+    limiter.configure(2, 1);
+    const auto now = arena::HttpRateLimiter::Clock::now();
+    require(limiter.allow("debtor", now + std::chrono::seconds(2)), "debtor spends one token");
+    require(limiter.allow("debtor", now + std::chrono::seconds(2)), "debtor spends its burst");
+    for (std::size_t i = 1; i < arena::HttpRateLimiter::maxBuckets; ++i)
+      require(limiter.allow(std::to_string(i), now), "table fills");
+    require(limiter.allow("newcomer", now + std::chrono::seconds(2)), "refilled buckets make room for new clients");
+    require(!limiter.allow("debtor", now + std::chrono::seconds(2)), "eviction must not reset an exhausted client");
+  }
+
+  void disconnectedPlayersCannotLockOutLiveOnes()
+  {
+    arena::GameServer::Limits limits;
+    limits.maxPlayersPerRoom = 4;
+    limits.maxActiveRooms = 4;
+    limits.maxRoomsPerIp = 2;
+    limits.maxConnectionsPerIp = 3;
+    arena::GameServer server({}, "", {}, limits);
+    for (int i = 0; i < 12; ++i)
+    {
+      CapturedClient ghost;
+      joinRoom(server, ghost, "198.51.100.1", "Ghost", "victim-room");
+      require(ghost.sawType("welcome"), "ghost joins");
+      server.onClose(ghost.connection.get());
+    }
+    require(server.healthJson().value("detachedHumans", 99) <= 3, "one client keeps at most its connection budget of slots");
+    for (int address = 2; address < 8; ++address)
+    {
+      CapturedClient ghost;
+      joinRoom(server, ghost, "198.51.100." + std::to_string(address), "Ghost", "victim-room");
+      server.onClose(ghost.connection.get());
+    }
+    CapturedClient live;
+    joinRoom(server, live, "198.51.100.50", "Live", "victim-room");
+    require(live.sawType("welcome"), "a room full of disconnected players admits a live one");
+
+    for (int i = 0; i < 6; ++i)
+    {
+      CapturedClient ghost;
+      joinRoom(server, ghost, "198.51.100.60", "Ghost", "flood-" + std::to_string(i));
+      server.onClose(ghost.connection.get());
+    }
+    CapturedClient creator;
+    joinRoom(server, creator, "198.51.100.51", "Creator", "fresh-room");
+    require(creator.sawType("welcome"), "abandoned rooms do not block new ones");
+
+    CapturedClient first, second, third;
+    joinRoom(server, first, "198.51.100.70", "A", "owned-one");
+    joinRoom(server, second, "198.51.100.70", "B", "owned-two");
+    joinRoom(server, third, "198.51.100.70", "C", "owned-three");
+    require(!third.sawType("welcome"), "live rooms per client are capped");
+  }
+
+  void namesAreVisibleAndUniquePerRoom()
+  {
+    for (const std::string blank : {"\u3164", "\u2800\u2800", "\u200B\uFEFF", "\U000E0041", "\u0301\u0301"})
+      require(arena::sanitizeDisplayName(blank).empty(), "names that render as nothing are empty");
+    requireEq(arena::sanitizeDisplayName("Z\u0301\u0302\u0303\u0304\u0305"), std::string("Z\u0301\u0302"), "stacked marks are bounded");
+    require(arena::isReservedDisplayName("ADMIN") && !arena::isReservedDisplayName("Admiral"), "only exact service names are reserved");
+
+    arena::GameServer server;
+    CapturedClient alice, twin, blank, admin, longOne, longTwo, elsewhere;
+    joinRoom(server, alice, "198.51.100.1", "Alice", "names-room");
+    joinRoom(server, twin, "198.51.100.2", "aLICE", "names-room");
+    joinRoom(server, blank, "198.51.100.3", "\u3164", "names-room");
+    joinRoom(server, admin, "198.51.100.4", "Admin", "names-room");
+    const std::string wide = "ășțășțășț";
+    joinRoom(server, longOne, "198.51.100.5", wide, "names-room");
+    joinRoom(server, longTwo, "198.51.100.6", wide, "names-room");
+    joinRoom(server, elsewhere, "198.51.100.7", "Alice", "other-room");
+    requireEq(playerName(alice), std::string("Alice"), "first name is kept");
+    requireEq(playerName(twin), std::string("aLICE 2"), "a second Alice is distinguishable");
+    require(playerName(blank).starts_with("Guest "), "blank names become guests");
+    require(playerName(admin).starts_with("Guest "), "service names cannot be claimed");
+    require(playerName(longTwo) != playerName(longOne) && playerName(longTwo).size() <= arena::maxNameLength, "suffix fits the byte budget");
+    requireEq(playerName(elsewhere), std::string("Alice"), "names are only unique within a room");
+  }
+
+  void rejoiningDoesNotResetCooldowns()
+  {
+    arena::GameServer server;
+    CapturedClient listener, spammer;
+    joinRoom(server, listener, "198.51.100.1", "Listener", "spam-room");
+    joinRoom(server, spammer, "198.51.100.2", "Spammer", "spam-room");
+    for (int i = 0; i < 8; ++i)
+    {
+      server.onMessage(spammer.connection.get(), R"({"type":"chat","message":"spam"})");
+      server.onMessage(spammer.connection.get(), R"({"type":"leave"})");
+      server.onMessage(spammer.connection.get(), joinMessage("Spammer", "spam-room").dump());
+    }
+    const auto chats = std::count_if(listener.messages.begin(), listener.messages.end(), [](const nlohmann::json &m)
+                                     { return m.value("type", "") == "chat"; });
+    requireEq(chats, 1, "leave and rejoin must not bypass the chat cooldown");
+    require(spammer.messages.back().value("message", "") == "joining too fast", "join churn is bounded");
+  }
+
+  void deltasCarryEventsAndSpectatorsResync()
+  {
+    arena::GameServer server;
+    CapturedClient player, spectator;
+    joinRoom(server, player, "198.51.100.1", "Player", "event-room");
+    spectator.connection->remoteAddress = "198.51.100.2";
+    require(server.onOpen(spectator.connection), "spectator opens");
+    auto watch = joinMessage("", "event-room");
+    watch["spectate"] = true;
+    server.onMessage(spectator.connection.get(), watch.dump());
+    server.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    server.onMessage(player.connection.get(), R"({"type":"ability","ability":"shield"})");
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    server.stop();
+    const bool delivered = std::any_of(player.messages.begin(), player.messages.end(), [](const nlohmann::json &m)
+                                       { return m.value("type", "") == "snapshot_delta" && !m.at("events").empty(); });
+    require(delivered, "events must reach clients that use deltas");
+
+    spectator.messages.clear();
+    server.onMessage(spectator.connection.get(), R"({"type":"resync"})");
+    require(spectator.sawType("snapshot"), "spectators can recover a lost baseline");
+  }
+
+  void idleSocketsAreClosed()
+  {
+    arena::GameServer::Limits limits;
+    limits.unjoinedTimeoutSeconds = 0;
+    arena::GameServer server({}, "", {}, limits);
+    CapturedClient idle, active;
+    require(server.onOpen(idle.connection), "idle client opens");
+    joinRoom(server, active, "198.51.100.2", "Active", "public");
+    server.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    server.stop();
+    require(idle.closed, "sockets that never join release their slot");
+    require(!active.closed, "players are not idle sockets");
+  }
+
+  void matchHistoryHidesPrivateRoomCodes()
+  {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto dir = std::filesystem::temp_directory_path() / ("vix-arena-private-" + std::to_string(stamp));
+    std::filesystem::create_directories(dir);
+    {
+      std::ofstream out(dir / "vix-arena-state.json");
+      out << R"({"schemaVersion":1,"leaderboard":[],"matches":[{"room":"secret-room","round":1},{"room":"public","round":2}]})";
+    }
+    arena::GameServer server(dir);
+    const auto all = server.matchesJson();
+    require(all.dump().find("secret-room") == std::string::npos, "global history must not reveal invitations");
+    requireEq(all.at("matches").size(), std::size_t{2}, "private matches stay counted");
+    require(all.at("matches").at(0).at("room").is_null() && all.at("matches").at(0).value("private", false), "private match is marked");
+    requireEq(all.at("matches").at(1).value("room", ""), std::string("public"), "public room keeps its code");
+    requireEq(server.matchesJson("secret-room").at("matches").size(), std::size_t{1}, "holders of the code can read the room");
+    std::filesystem::remove_all(dir);
+  }
+
   void worldBoundsCollisionsAndSpawnsAreStable()
   {
     arena::World world;
@@ -779,6 +981,14 @@ int main()
     run("HTTP limiter exhaustion and memory bound", httpLimiterExhaustionAndMemoryBound);
     run("connection accounting is idempotent", connectionAccountingIsIdempotent);
     run("explicit leave releases player and room", explicitLeaveReleasesPlayerAndRoom);
+    run("address keys group IPv6 subscribers", addressKeysGroupIpv6Subscribers);
+    run("saturated limiter recovers without forgiving debt", saturatedLimiterRecoversWithoutForgivingDebt);
+    run("disconnected players cannot lock out live ones", disconnectedPlayersCannotLockOutLiveOnes);
+    run("names are visible and unique per room", namesAreVisibleAndUniquePerRoom);
+    run("rejoining does not reset cooldowns", rejoiningDoesNotResetCooldowns);
+    run("deltas carry events and spectators resync", deltasCarryEventsAndSpectatorsResync);
+    run("idle sockets are closed", idleSocketsAreClosed);
+    run("match history hides private room codes", matchHistoryHidesPrivateRoomCodes);
     run("world bounds, collisions, and spawns are stable", worldBoundsCollisionsAndSpawnsAreStable);
     run("protocol serializes player safely", protocolSerializesPlayerSafely);
     run("game server rejects bad payloads", gameServerRejectsBadPayloads);

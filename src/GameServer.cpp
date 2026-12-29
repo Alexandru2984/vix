@@ -101,20 +101,30 @@ namespace arena
       ++totalRejectedConnections_;
       return false;
     }
-    const std::string ip = session ? session->remoteAddress : "";
-    if (!ip.empty() && connectionsByIp_[ip] >= maxConnectionsForIpLocked(ip))
+    session->addressKey = clientAddressKey(session->remoteAddress);
+    const std::string &key = session->addressKey;
+    const auto now = std::chrono::steady_clock::now();
+    if (!key.empty())
     {
-      ++totalRejectedConnections_;
-      return false;
+      const auto known = addresses_.find(key);
+      if (known != addresses_.end() && known->second.connections >= maxConnectionsForIpLocked(key))
+      {
+        ++totalRejectedConnections_;
+        return false;
+      }
+      AddressState &address = known != addresses_.end()
+                                  ? known->second
+                                  : addresses_.emplace(key, AddressState{0, addressChatBurst_, now}).first->second;
+      ++address.connections;
     }
 
-    if (!ip.empty())
-    {
-      ++connectionsByIp_[ip];
-    }
     SessionAbuseState abuse;
-    abuse.messageTokens = wsMessageBurstForIpLocked(ip);
-    abuse.lastRefill = std::chrono::steady_clock::now();
+    abuse.messageTokens = wsMessageBurstForIpLocked(key);
+    abuse.lastRefill = now;
+    abuse.lastChat = now - std::chrono::seconds(10);
+    abuse.joinTokens = joinBurst_;
+    abuse.lastJoinRefill = now;
+    abuse.idleSince = now;
     sessionAbuse_[session.get()] = abuse;
     ++totalConnections_;
     return true;
@@ -123,79 +133,73 @@ namespace arena
   void GameServer::onClose(ClientConnection *session)
   {
     nlohmann::json left;
-    bool hasLeft = false;
     std::string roomCode = "public";
 
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      auto it = sessionToPlayer_.find(session);
       // Failed handshakes and refused connections were never registered.
       // Their teardown must not free a slot belonging to another connection.
       if (sessionAbuse_.erase(session) == 0)
         return;
-      if (session && !session->remoteAddress.empty())
+      if (const auto address = addresses_.find(session->addressKey); address != addresses_.end() && --address->second.connections == 0)
       {
-        auto ipIt = connectionsByIp_.find(session->remoteAddress);
-        if (ipIt != connectionsByIp_.end())
-        {
-          if (ipIt->second > 1)
-          {
-            --ipIt->second;
-          }
-          else
-          {
-            connectionsByIp_.erase(ipIt);
-          }
-        }
+        addresses_.erase(address);
       }
+
+      sessionProtocol_.erase(session);
+      spectators_.erase(session);
+      const auto it = sessionToPlayer_.find(session);
       if (it == sessionToPlayer_.end())
       {
-        // Spectators have no player record; drop their bookkeeping so they
-        // stop receiving snapshots and free the room's spectator slot.
-        if (spectators_.erase(session) > 0)
-        {
-          sessionProtocol_.erase(session);
-        }
         return;
       }
-      else
+
+      const std::string id = it->second;
+      sessionToPlayer_.erase(it);
+      if (const auto playerIt = players_.find(id); playerIt != players_.end())
       {
-        const std::string id = it->second;
-        sessionToPlayer_.erase(it);
-        sessionProtocol_.erase(session);
-        auto playerIt = players_.find(id);
-        if (playerIt != players_.end())
+        roomCode = playerIt->second.roomCode;
+        if (limits_.resumeGraceSeconds > 0)
         {
-          roomCode = playerIt->second.roomCode;
-          if (limits_.resumeGraceSeconds > 0)
-          {
-            // Keep the player record around so a reconnect with the
-            // resume token can reclaim it; cleanup removes it after
-            // the grace period expires.
-            detachPlayerLocked(playerIt->second, std::chrono::steady_clock::now());
-          }
-          else
-          {
-            players_.erase(playerIt);
-          }
+          // Keep the player record around so a reconnect with the resume
+          // token can reclaim it; cleanup removes it after the grace period.
+          const std::string ownerKey = playerIt->second.ownerKey;
+          detachPlayerLocked(playerIt->second, std::chrono::steady_clock::now());
+          trimDetachedForOwnerLocked(ownerKey);
         }
-        left = {{"type", "player_left"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", id}, {"room", roomCode}};
-        hasLeft = true;
-        if (humanCountLocked(roomCode) == 0)
+        else
         {
-          removeBotsLocked(roomCode);
-          pruneEmptyRoomLocked(roomCode);
+          players_.erase(playerIt);
         }
+      }
+      left = {{"type", "player_left"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", id}, {"room", roomCode}};
+      if (humanCountLocked(roomCode) == 0)
+      {
+        removeBotsLocked(roomCode);
+        pruneEmptyRoomLocked(roomCode);
       }
     }
 
-    if (hasLeft)
-    {
-      broadcastRoom(roomCode, left);
-    }
+    broadcastRoom(roomCode, left);
   }
 
   void GameServer::onMessage(ClientConnection *session, const std::string &payload)
+  {
+    // Runs on a network thread: an escaping exception would end the process
+    // for every player, so a failing message only costs its own connection.
+    try
+    {
+      dispatchMessage(session, payload);
+    }
+    catch (const std::exception &e)
+    {
+      ++totalProtocolViolations_;
+      std::cerr << "message handling failed: " << e.what() << '\n';
+      closeSession(session, "internal error");
+    }
+  }
+
+  void GameServer::dispatchMessage(ClientConnection *session, const std::string &payload)
   {
     ++totalMessagesReceived_;
     totalMessageBytesReceived_ += payload.size();
@@ -287,7 +291,7 @@ namespace arena
 
     const auto now = std::chrono::steady_clock::now();
     SessionAbuseState &abuse = it->second;
-    const std::string ip = session ? session->remoteAddress : "";
+    const std::string ip = session ? session->addressKey : "";
     const std::chrono::duration<double> elapsed = now - abuse.lastRefill;
     abuse.lastRefill = now;
     const double burst = wsMessageBurstForIpLocked(ip);
@@ -372,252 +376,348 @@ namespace arena
     }
   }
 
+  bool GameServer::consumeJoinTokenLocked(SessionAbuseState &abuse) const
+  {
+    const auto now = std::chrono::steady_clock::now();
+    const std::chrono::duration<double> elapsed = now - abuse.lastJoinRefill;
+    abuse.lastJoinRefill = now;
+    abuse.joinTokens = std::min(joinBurst_, abuse.joinTokens + elapsed.count() * joinRefillPerSecond_);
+    if (abuse.joinTokens < 1.0)
+    {
+      return false;
+    }
+    abuse.joinTokens -= 1.0;
+    return true;
+  }
+
+  bool GameServer::consumeChatTokenLocked(const std::string &addressKey)
+  {
+    const auto it = addresses_.find(addressKey);
+    if (it == addresses_.end() || benchmarkSourceLocked(addressKey))
+    {
+      return true;
+    }
+    AddressState &address = it->second;
+    const auto now = std::chrono::steady_clock::now();
+    const std::chrono::duration<double> elapsed = now - address.lastChatRefill;
+    address.lastChatRefill = now;
+    address.chatTokens = std::min(addressChatBurst_, address.chatTokens + elapsed.count() * addressChatRefillPerSecond_);
+    if (address.chatTokens < 1.0)
+    {
+      return false;
+    }
+    address.chatTokens -= 1.0;
+    return true;
+  }
+
+  nlohmann::json GameServer::attachSnapshotLocked(ClientConnection *session, const std::string &roomCode)
+  {
+    nlohmann::json snapshot = snapshotLocked(currentTick_, nextSnapshotId_++, roomCode);
+    if (const auto state = sessionProtocol_.find(session); state != sessionProtocol_.end())
+    {
+      state->second.lastSnapshotId = snapshot.value("snapshotId", 0ULL);
+      state->second.lastSnapshot = std::make_shared<const nlohmann::json>(snapshot);
+    }
+    return snapshot;
+  }
+
+  std::vector<nlohmann::json> GameServer::chatHistoryLocked(const std::string &roomCode) const
+  {
+    const auto it = chatHistoryByRoom_.find(roomCode);
+    return it == chatHistoryByRoom_.end() ? std::vector<nlohmann::json>{} : std::vector<nlohmann::json>(it->second.begin(), it->second.end());
+  }
+
+  void GameServer::trimDetachedForOwnerLocked(const std::string &ownerKey)
+  {
+    if (ownerKey.empty())
+    {
+      return;
+    }
+    // A client may hold as many slots, live or detached, as it may hold
+    // connections. Beyond that its oldest disconnected players are released.
+    const std::size_t budget = maxConnectionsForIpLocked(ownerKey);
+    while (true)
+    {
+      std::size_t held = 0;
+      auto oldest = players_.end();
+      for (auto it = players_.begin(); it != players_.end(); ++it)
+      {
+        if (it->second.bot || it->second.ownerKey != ownerKey)
+        {
+          continue;
+        }
+        ++held;
+        if (it->second.detached() && (oldest == players_.end() || it->second.disconnectedAt < oldest->second.disconnectedAt))
+        {
+          oldest = it;
+        }
+      }
+      if (held <= budget || oldest == players_.end())
+      {
+        return;
+      }
+      const std::string roomCode = oldest->second.roomCode;
+      players_.erase(oldest);
+      if (humanCountLocked(roomCode) == 0)
+      {
+        removeBotsLocked(roomCode);
+        pruneEmptyRoomLocked(roomCode);
+      }
+    }
+  }
+
+  bool GameServer::evictOldestDetachedLocked(const std::string &roomCode)
+  {
+    auto oldest = players_.end();
+    for (auto it = players_.begin(); it != players_.end(); ++it)
+    {
+      if (!it->second.bot && it->second.roomCode == roomCode && it->second.detached() &&
+          (oldest == players_.end() || it->second.disconnectedAt < oldest->second.disconnectedAt))
+      {
+        oldest = it;
+      }
+    }
+    if (oldest == players_.end())
+    {
+      return false;
+    }
+    players_.erase(oldest);
+    return true;
+  }
+
+  bool GameServer::evictAbandonedRoomLocked(const std::string &ownerKey)
+  {
+    for (const auto &[code, room] : rooms_)
+    {
+      if (code == "public" || (!ownerKey.empty() && room.ownerKey != ownerKey) || spectatorCountLocked(code) > 0)
+      {
+        continue;
+      }
+      const bool live = std::any_of(players_.begin(), players_.end(), [&code](const auto &entry)
+                                    { return !entry.second.bot && entry.second.roomCode == code && !entry.second.detached(); });
+      if (live)
+      {
+        continue;
+      }
+      const std::string abandoned = code;
+      std::erase_if(players_, [&abandoned](const auto &entry)
+                    { return entry.second.roomCode == abandoned; });
+      pruneEmptyRoomLocked(abandoned);
+      return true;
+    }
+    return false;
+  }
+
+  std::string GameServer::roomAdmissionErrorLocked(const std::string &roomCode, const std::string &ownerKey)
+  {
+    if (humanCountLocked(roomCode) >= maxPlayersForIpLocked(ownerKey) && !evictOldestDetachedLocked(roomCode))
+    {
+      return "arena full";
+    }
+    if (rooms_.contains(roomCode))
+    {
+      return {};
+    }
+    if (!ownerKey.empty() && !benchmarkSourceLocked(ownerKey))
+    {
+      const auto owned = static_cast<std::size_t>(std::count_if(rooms_.begin(), rooms_.end(), [&ownerKey](const auto &entry)
+                                                               { return entry.second.ownerKey == ownerKey; }));
+      if (owned >= limits_.maxRoomsPerIp && !evictAbandonedRoomLocked(ownerKey))
+      {
+        return "too many rooms from your network";
+      }
+    }
+    if (!canCreateRoomLocked(roomCode) && !evictAbandonedRoomLocked())
+    {
+      return "too many active rooms";
+    }
+    return {};
+  }
+
+  std::string GameServer::uniqueNameLocked(const std::string &requested, const std::string &roomCode, std::uint64_t number) const
+  {
+    std::string base = sanitizeDisplayName(requested);
+    if (base.empty() || isReservedDisplayName(base))
+    {
+      base = makeGuestName(number);
+    }
+    const auto taken = [&](const std::string &candidate)
+    {
+      return std::any_of(players_.begin(), players_.end(), [&](const auto &entry)
+                         { return entry.second.roomCode == roomCode && equalsIgnoreAsciiCase(entry.second.name, candidate); });
+    };
+    std::string name = base;
+    for (int suffix = 2; taken(name); ++suffix)
+    {
+      const std::string tail = " " + std::to_string(suffix);
+      name = sanitizeDisplayName(truncateUtf8(base, maxNameLength - tail.size())) + tail;
+    }
+    return name;
+  }
+
   void GameServer::handleJoin(ClientConnection *session, const nlohmann::json &message)
   {
-    std::string requested;
-    if (message.contains("name") && message["name"].is_string())
+    const auto stringField = [&message](const char *key)
     {
-      requested = message["name"].get<std::string>();
-    }
-    std::string roomCode = "public";
-    if (message.contains("room") && message["room"].is_string())
+      return message.contains(key) && message[key].is_string() ? message[key].get<std::string>() : std::string{};
+    };
+    const std::string requestedName = stringField("name");
+    const std::string requestedRoom = stringField("room");
+    std::string roomCode = requestedRoom.empty() ? "public" : sanitizeRoomCode(requestedRoom);
+    std::string resumeToken = stringField("resume");
+    if (resumeToken.size() > 64)
     {
-      roomCode = sanitizeRoomCode(message["room"].get<std::string>());
-    }
-    std::string resumeToken;
-    if (message.contains("resume") && message["resume"].is_string())
-    {
-      resumeToken = message["resume"].get<std::string>();
-      if (resumeToken.size() > 64)
-      {
-        resumeToken.clear();
-      }
+      resumeToken.clear();
     }
     const bool spectate = jsonBool(message, "spectate");
 
-    std::vector<nlohmann::json> history;
-    nlohmann::json welcome;
+    ClientProtocolState protocolState;
+    if (message.contains("protocolVersion") && message["protocolVersion"].is_number_integer())
+    {
+      protocolState.version = message["protocolVersion"].get<int>();
+    }
+    protocolState.supportsSnapshotDelta = protocolState.version >= protocolVersion && message.contains("supports") &&
+                                          jsonArrayContainsString(message["supports"], protocolFeatureSnapshotDelta);
+
+    nlohmann::json welcome = {
+        {"type", "welcome"},
+        {"protocolVersion", protocolVersion},
+        {"serverTimeMs", unixTimeMs()},
+        {"features", nlohmann::json::array({std::string(protocolFeatureSnapshotDelta)})},
+        {"world", worldSummary(world_)}};
+    std::string error;
     nlohmann::json joined;
     nlohmann::json snapshot;
-    bool newPlayer = false;
+    std::vector<nlohmann::json> history;
 
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      const auto existing = sessionToPlayer_.find(session);
-      if (existing != sessionToPlayer_.end())
+      const auto abuseIt = sessionAbuse_.find(session);
+      if (abuseIt == sessionAbuse_.end())
       {
-        const auto pit = players_.find(existing->second);
-        if (pit != players_.end())
+        return;
+      }
+      const auto now = std::chrono::steady_clock::now();
+      const auto existing = sessionToPlayer_.find(session);
+      const auto current = existing == sessionToPlayer_.end() ? players_.end() : players_.find(existing->second);
+
+      if (current != players_.end())
+      {
+        // Repeated joins on a connection that already plays are a no-op.
+        roomCode = current->second.roomCode;
+        welcome["id"] = current->second.id;
+      }
+      else if (spectate)
+      {
+        if (!spectators_.contains(session) && spectatorCountLocked(roomCode) >= limits_.maxPlayersPerRoom)
         {
-          welcome = {
-              {"type", "welcome"},
-              {"protocolVersion", protocolVersion},
-              {"serverTimeMs", unixTimeMs()},
-              {"id", pit->second.id},
-              {"room", pit->second.roomCode},
-              {"features", nlohmann::json::array({std::string(protocolFeatureSnapshotDelta)})},
-              {"world", worldSummary(world_)}};
-          snapshot = snapshotLocked(currentTick_, nextSnapshotId_++, pit->second.roomCode);
-          auto state = sessionProtocol_.find(session);
-          if (state != sessionProtocol_.end())
-          {
-            state->second.lastSnapshotId = snapshot.value("snapshotId", 0ULL);
-            state->second.lastSnapshot = std::make_shared<const nlohmann::json>(snapshot);
-          }
-          auto historyIt = chatHistoryByRoom_.find(pit->second.roomCode);
-          if (historyIt != chatHistoryByRoom_.end())
-            history.assign(historyIt->second.begin(), historyIt->second.end());
+          error = "too many spectators";
+        }
+        else
+        {
+          spectators_[session] = session->weak_from_this();
+          sessionProtocol_[session] = protocolState;
+          session->roomCode = roomCode;
+          welcome["spectator"] = true;
         }
       }
       else
       {
-        ClientProtocolState protocolState;
-        if (message.contains("protocolVersion") && message["protocolVersion"].is_number_integer())
-        {
-          protocolState.version = message["protocolVersion"].get<int>();
-        }
-        if (message.contains("supports"))
-        {
-          protocolState.supportsSnapshotDelta = protocolState.version >= protocolVersion &&
-                                                jsonArrayContainsString(message["supports"], protocolFeatureSnapshotDelta);
-        }
-
-        if (spectate)
-        {
-          if (spectatorCountLocked(roomCode) >= limits_.maxPlayersPerRoom)
-          {
-            welcome = errorMessage("too many spectators");
-          }
-          else
-          {
-            spectators_[session] = session->weak_from_this();
-            sessionProtocol_[session] = protocolState;
-            session->roomCode = roomCode;
-            welcome = {
-                {"type", "welcome"},
-                {"protocolVersion", protocolVersion},
-                {"serverTimeMs", unixTimeMs()},
-                {"spectator", true},
-                {"room", roomCode},
-                {"features", nlohmann::json::array({std::string(protocolFeatureSnapshotDelta)})},
-                {"world", worldSummary(world_)}};
-            snapshot = snapshotLocked(currentTick_, nextSnapshotId_++, roomCode);
-            if (auto state = sessionProtocol_.find(session); state != sessionProtocol_.end())
-            {
-              state->second.lastSnapshotId = snapshot.value("snapshotId", 0ULL);
-              state->second.lastSnapshot = std::make_shared<const nlohmann::json>(snapshot);
-            }
-            auto historyIt = chatHistoryByRoom_.find(roomCode);
-            if (historyIt != chatHistoryByRoom_.end())
-              history.assign(historyIt->second.begin(), historyIt->second.end());
-          }
-        }
-        else
-        {
-        // A spectator can promote itself to a player with a plain join.
-        spectators_.erase(session);
-
-        Player *resumable = nullptr;
+        Player *player = nullptr;
         if (!resumeToken.empty())
         {
           for (auto &[_, candidate] : players_)
           {
             if (!candidate.bot && candidate.detached() && candidate.roomCode == roomCode && candidate.resumeToken == resumeToken)
             {
-              resumable = &candidate;
+              player = &candidate;
               break;
             }
           }
         }
 
-        if (resumable != nullptr)
+        const bool resumed = player != nullptr;
+        if (!resumed)
         {
-          const auto now = std::chrono::steady_clock::now();
-          resumable->session = session->shared_from_this();
-          resumable->disconnectedAt = {};
-          resumable->lastSeen = now;
-          resumable->lastInput = now;
-          resumable->input = {};
-          sessionToPlayer_[session] = resumable->id;
+          if (!consumeJoinTokenLocked(abuseIt->second))
+          {
+            ++totalRateLimitRejects_;
+            error = "joining too fast";
+          }
+          else
+          {
+            error = roomAdmissionErrorLocked(roomCode, session->addressKey);
+          }
+        }
+
+        if (error.empty())
+        {
+          if (!resumed)
+          {
+            const std::uint64_t n = nextPlayerNumber_++;
+            const auto [x, y] = world_.randomSpawn(rng_);
+            Player fresh;
+            fresh.id = makePlayerId(n);
+            fresh.name = uniqueNameLocked(requestedName, roomCode, n);
+            fresh.color = randomColor();
+            fresh.resumeToken = makeResumeToken();
+            fresh.roomCode = roomCode;
+            fresh.x = x;
+            fresh.y = y;
+            player = &(players_[fresh.id] = std::move(fresh));
+          }
+          const bool createdRoom = !rooms_.contains(roomCode);
+          RoomState &room = roomStateLocked(roomCode);
+          if (createdRoom)
+          {
+            room.ownerKey = session->addressKey;
+          }
+          // A spectator can promote itself to a player with a plain join.
+          spectators_.erase(session);
+          player->session = session->shared_from_this();
+          player->ownerKey = session->addressKey;
+          player->disconnectedAt = {};
+          player->lastSeen = now;
+          player->lastInput = resumed ? now : now - std::chrono::seconds(1);
+          player->input = {};
+          sessionToPlayer_[session] = player->id;
           sessionProtocol_[session] = protocolState;
           session->roomCode = roomCode;
-          addEventLocked("join", resumable->name + " reconnected", roomCode);
+          addEventLocked("join", player->name + (resumed ? " reconnected" : " joined the arena"), roomCode);
 
-          welcome = {
-              {"type", "welcome"},
-              {"protocolVersion", protocolVersion},
-              {"serverTimeMs", unixTimeMs()},
-              {"id", resumable->id},
-              {"room", roomCode},
-              {"resumeToken", resumable->resumeToken},
-              {"resumed", true},
-              {"features", nlohmann::json::array({std::string(protocolFeatureSnapshotDelta)})},
-              {"world", worldSummary(world_)}};
-          joined = {{"type", "player_joined"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", resumable->id}, {"name", resumable->name}, {"room", roomCode}};
-          snapshot = snapshotLocked(currentTick_, nextSnapshotId_++, roomCode);
-          if (auto state = sessionProtocol_.find(session); state != sessionProtocol_.end())
+          welcome["id"] = player->id;
+          welcome["resumeToken"] = player->resumeToken;
+          if (resumed)
           {
-            state->second.lastSnapshotId = snapshot.value("snapshotId", 0ULL);
-            state->second.lastSnapshot = std::make_shared<const nlohmann::json>(snapshot);
+            welcome["resumed"] = true;
           }
-          auto historyIt = chatHistoryByRoom_.find(roomCode);
-          if (historyIt != chatHistoryByRoom_.end())
-            history.assign(historyIt->second.begin(), historyIt->second.end());
-          newPlayer = true;
+          joined = {{"type", "player_joined"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", player->id}, {"name", player->name}, {"room", roomCode}};
+          trimDetachedForOwnerLocked(session->addressKey);
+          // Inserts and erases players: `player` must not be used after this.
+          ensureBotsLocked(now);
         }
-        else if (humanCountLocked(roomCode) >= maxPlayersForIpLocked(session ? session->remoteAddress : ""))
-        {
-          welcome = errorMessage("arena full");
-          history.clear();
-          snapshot.clear();
-          newPlayer = false;
-        }
-        else if (!canCreateRoomLocked(roomCode))
-        {
-          welcome = errorMessage("too many active rooms");
-          history.clear();
-          snapshot.clear();
-          newPlayer = false;
-        }
-        else
-        {
-          const std::uint64_t n = nextPlayerNumber_++;
-          std::string name = sanitizeDisplayName(requested);
-          if (name.empty())
-          {
-            name = makeGuestName(n);
-          }
+      }
 
-          auto [x, y] = world_.randomSpawn(rng_);
-          Player player;
-          player.id = makePlayerId(n);
-          player.name = name;
-          player.color = randomColor();
-          player.resumeToken = makeResumeToken();
-          player.roomCode = roomCode;
-          player.x = x;
-          player.y = y;
-          player.bot = false;
-          player.session = session->shared_from_this();
-          player.lastSeen = std::chrono::steady_clock::now();
-          player.lastInput = player.lastSeen - std::chrono::seconds(1);
-          player.lastChat = player.lastSeen - std::chrono::seconds(10);
-          player.speedBoostUntil = player.lastSeen;
-          player.dashReadyAt = player.lastSeen;
-          player.shieldUntil = player.lastSeen;
-          player.shieldReadyAt = player.lastSeen;
-          player.magnetUntil = player.lastSeen;
-          player.magnetReadyAt = player.lastSeen;
-
-          const std::string id = player.id;
-          const std::string playerName = player.name;
-          const std::string playerResumeToken = player.resumeToken;
-          sessionToPlayer_[session] = id;
-          sessionProtocol_[session] = protocolState;
-          players_[id] = std::move(player);
-          session->roomCode = roomCode;
-          addEventLocked("join", playerName + " joined the arena", roomCode);
-          ensureBotsLocked(std::chrono::steady_clock::now());
-
-          welcome = {
-              {"type", "welcome"},
-              {"protocolVersion", protocolVersion},
-              {"serverTimeMs", unixTimeMs()},
-              {"id", id},
-              {"room", roomCode},
-              {"resumeToken", playerResumeToken},
-              {"features", nlohmann::json::array({std::string(protocolFeatureSnapshotDelta)})},
-              {"world", worldSummary(world_)}};
-          joined = {{"type", "player_joined"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", id}, {"name", playerName}, {"room", roomCode}};
-          snapshot = snapshotLocked(currentTick_, nextSnapshotId_++, roomCode);
-          if (auto state = sessionProtocol_.find(session); state != sessionProtocol_.end())
-          {
-            state->second.lastSnapshotId = snapshot.value("snapshotId", 0ULL);
-            state->second.lastSnapshot = std::make_shared<const nlohmann::json>(snapshot);
-          }
-          auto historyIt = chatHistoryByRoom_.find(roomCode);
-          if (historyIt != chatHistoryByRoom_.end())
-            history.assign(historyIt->second.begin(), historyIt->second.end());
-          newPlayer = true;
-        }
-        }
+      if (error.empty())
+      {
+        welcome["room"] = roomCode;
+        snapshot = attachSnapshotLocked(session, roomCode);
+        history = chatHistoryLocked(roomCode);
       }
     }
 
-    if (!welcome.empty())
+    if (!error.empty())
     {
-      send(session, welcome);
-      if (!history.empty())
-      {
-        send(session, {{"type", "chat_history"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"messages", history}});
-      }
-      if (!snapshot.empty())
-      {
-        send(session, snapshot);
-      }
+      send(session, errorMessage(error));
+      return;
     }
-
-    if (newPlayer)
+    send(session, welcome);
+    if (!history.empty())
+    {
+      send(session, {{"type", "chat_history"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"messages", history}});
+    }
+    send(session, snapshot);
+    if (!joined.empty())
     {
       broadcastRoom(roomCode, joined);
     }
@@ -639,6 +739,10 @@ namespace arena
       }
       spectators_.erase(session);
       sessionProtocol_.erase(session);
+      if (const auto abuse = sessionAbuse_.find(session); abuse != sessionAbuse_.end())
+      {
+        abuse->second.idleSince = std::chrono::steady_clock::now();
+      }
       if (humanCountLocked(roomCode) == 0)
         removeBotsLocked(roomCode);
       pruneEmptyRoomLocked(roomCode);
@@ -713,14 +817,17 @@ namespace arena
       }
 
       const auto now = std::chrono::steady_clock::now();
-      if (now - pit->second.lastChat < std::chrono::milliseconds(800))
+      const auto abuse = sessionAbuse_.find(session);
+      if (abuse == sessionAbuse_.end() ||
+          now - abuse->second.lastChat < std::chrono::milliseconds(chatCooldownMs_) ||
+          !consumeChatTokenLocked(session->addressKey))
       {
         ++totalRateLimitRejects_;
         send(session, errorMessage("chat rate limit"));
         return;
       }
 
-      pit->second.lastChat = now;
+      abuse->second.lastChat = now;
       pit->second.lastSeen = now;
       const std::string roomCode = pit->second.roomCode;
       outgoing = {
@@ -763,7 +870,7 @@ namespace arena
     }
 
     nlohmann::json pong = {{"type", "pong"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}};
-    if (message.contains("t"))
+    if (message.contains("t") && message["t"].is_number())
     {
       pong["t"] = message["t"];
     }
@@ -798,6 +905,11 @@ namespace arena
       Player &player = pit->second;
       const auto now = std::chrono::steady_clock::now();
       player.lastSeen = now;
+      if (roomStateLocked(player.roomCode).intermission)
+      {
+        // The round is already recorded; a dash must not move points now.
+        return;
+      }
 
       if (ability == "dash")
       {
@@ -859,23 +971,19 @@ namespace arena
     nlohmann::json snapshot;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      auto sit = sessionToPlayer_.find(session);
-      if (sit == sessionToPlayer_.end())
+      // Only attached clients (players and spectators alike) have a baseline.
+      if (!sessionProtocol_.contains(session))
       {
         return;
       }
-      auto pit = players_.find(sit->second);
-      if (pit == players_.end())
+      if (const auto sit = sessionToPlayer_.find(session); sit != sessionToPlayer_.end())
       {
-        return;
+        if (const auto pit = players_.find(sit->second); pit != players_.end())
+        {
+          pit->second.lastSeen = std::chrono::steady_clock::now();
+        }
       }
-      pit->second.lastSeen = std::chrono::steady_clock::now();
-      snapshot = snapshotLocked(currentTick_, nextSnapshotId_++, pit->second.roomCode);
-      if (auto state = sessionProtocol_.find(session); state != sessionProtocol_.end())
-      {
-        state->second.lastSnapshotId = snapshot.value("snapshotId", 0ULL);
-        state->second.lastSnapshot = std::make_shared<const nlohmann::json>(snapshot);
-      }
+      snapshot = attachSnapshotLocked(session, session->roomCode);
     }
     send(session, snapshot);
   }
@@ -896,12 +1004,19 @@ namespace arena
       std::vector<nlohmann::json> leftEvents;
       std::vector<SessionPtr> sessions;
       std::vector<RoomSerializationJob> jobs;
+      std::string persistentState;
 
       {
         std::lock_guard<std::mutex> lock(mutex_);
         ++currentTick_;
         step(std::min(elapsed.count(), 0.2));
         cleanupStaleLocked(leftEvents);
+        closeIdleSessionsLocked(now);
+        if (stateDirty_)
+        {
+          stateDirty_ = false;
+          persistentState = persistentStateLocked();
+        }
         sessions = liveSessionsLocked();
         std::unordered_map<std::string, std::vector<SessionPtr>> sessionsByRoom;
         for (const auto &session : sessions)
@@ -930,6 +1045,10 @@ namespace arena
       for (const auto &event : leftEvents)
       {
         broadcastRoom(event.value("room", "public"), event);
+      }
+      if (!persistentState.empty())
+      {
+        writePersistentState(persistentState);
       }
 
       std::this_thread::sleep_until(now + interval);
@@ -986,6 +1105,25 @@ namespace arena
       rooms.push_back("public");
     }
     return rooms;
+  }
+
+  void GameServer::closeIdleSessionsLocked(std::chrono::steady_clock::time_point now)
+  {
+    if (currentTick_ % static_cast<std::uint64_t>(tickRateTarget_) != 0)
+    {
+      return;
+    }
+    // Sockets that never join would otherwise hold connection slots forever.
+    // Entries are erased by onClose, which needs this mutex, so the raw keys
+    // stay valid for the duration of the loop.
+    for (const auto &[session, abuse] : sessionAbuse_)
+    {
+      if (!sessionToPlayer_.contains(session) && !spectators_.contains(session) &&
+          now - abuse.idleSince > std::chrono::seconds(limits_.unjoinedTimeoutSeconds))
+      {
+        closeSession(session, "idle");
+      }
+    }
   }
 
   void GameServer::cleanupStaleLocked(std::vector<nlohmann::json> &leftEvents)

@@ -29,6 +29,25 @@ namespace arena::detail
         std::chrono::duration_cast<std::chrono::milliseconds>(until - now).count());
   }
 
+  inline bool equalsIgnoreAsciiCase(std::string_view a, std::string_view b)
+  {
+    const auto lower = [](char c)
+    { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [&](char x, char y)
+                                              { return lower(x) == lower(y); });
+  }
+
+  // Cuts valid UTF-8 to at most maxBytes without splitting a code point.
+  inline std::string truncateUtf8(const std::string &text, std::size_t maxBytes)
+  {
+    std::size_t end = std::min(text.size(), maxBytes);
+    while (end > 0 && end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80)
+    {
+      --end;
+    }
+    return text.substr(0, end);
+  }
+
   inline double distanceSq(double ax, double ay, double bx, double by)
   {
     const double dx = ax - bx;
@@ -92,49 +111,64 @@ namespace arena::detail
     return object.at(key).get<int>();
   }
 
-  inline nlohmann::json collectionDelta(const nlohmann::json &current, const nlohmann::json &previous)
+  // Entities use string ids, events use numeric ids; both key a delta.
+  inline std::string idKey(const nlohmann::json &item)
   {
-    std::unordered_map<std::string, nlohmann::json> previousById;
-    if (previous.is_array())
+    const auto it = item.find("id");
+    if (it == item.end())
     {
-      for (const auto &item : previous)
-      {
-        if (item.contains("id") && item["id"].is_string())
-        {
-          previousById[item["id"].get<std::string>()] = item;
-        }
-      }
+      return {};
     }
+    return it->is_string() ? it->get<std::string>() : it->is_number_unsigned() ? std::to_string(it->get<std::uint64_t>()) : std::string{};
+  }
 
+  struct CollectionDelta
+  {
     nlohmann::json upserts = nlohmann::json::array();
-    std::unordered_map<std::string, bool> currentIds;
-    if (current.is_array())
-    {
-      for (const auto &item : current)
-      {
-        if (!item.contains("id") || !item["id"].is_string())
-        {
-          continue;
-        }
-        const std::string id = item["id"].get<std::string>();
-        currentIds[id] = true;
-        const auto previousIt = previousById.find(id);
-        if (previousIt == previousById.end() || previousIt->second != item)
-        {
-          upserts.push_back(item);
-        }
-      }
-    }
-
     nlohmann::json removed = nlohmann::json::array();
-    for (const auto &[id, _] : previousById)
+  };
+
+  // Compares two snapshots' arrays by id without copying unchanged entities.
+  inline CollectionDelta collectionDelta(const nlohmann::json &current, const nlohmann::json &previous, const char *key)
+  {
+    static const nlohmann::json none = nlohmann::json::array();
+    const auto list = [&](const nlohmann::json &snapshot) -> const nlohmann::json &
     {
-      if (!currentIds.contains(id))
+      const auto it = snapshot.find(key);
+      return it != snapshot.end() && it->is_array() ? *it : none;
+    };
+
+    std::unordered_map<std::string, const nlohmann::json *> remaining;
+    for (const auto &item : list(previous))
+    {
+      if (std::string id = idKey(item); !id.empty())
       {
-        removed.push_back(id);
+        remaining.emplace(std::move(id), &item);
       }
     }
 
-    return {{"upserts", upserts}, {"removed", removed}};
+    CollectionDelta delta;
+    for (const auto &item : list(current))
+    {
+      const std::string id = idKey(item);
+      if (id.empty())
+      {
+        continue;
+      }
+      const auto known = remaining.find(id);
+      if (known == remaining.end() || *known->second != item)
+      {
+        delta.upserts.push_back(item);
+      }
+      if (known != remaining.end())
+      {
+        remaining.erase(known);
+      }
+    }
+    for (const auto &[_, item] : remaining)
+    {
+      delta.removed.push_back(item->at("id"));
+    }
+    return delta;
   }
 }

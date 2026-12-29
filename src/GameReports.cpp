@@ -150,13 +150,14 @@ namespace arena
                            }},
         {"websocket", {
                           {"activeConnections", sessionAbuse_.size()},
-                          {"activeRemoteAddresses", connectionsByIp_.size()},
+                          {"activeRemoteAddresses", addresses_.size()},
                           {"activeSpectators", spectators_.size()},
                           {"activeRooms", rooms_.size()},
                           {"maxPlayersPerRoom", limits_.maxPlayersPerRoom},
                           {"maxActiveRooms", limits_.maxActiveRooms},
                           {"benchmarkMaxPlayersPerRoom", limits_.benchmarkMaxPlayersPerRoom},
                           {"maxConnectionsPerIp", limits_.maxConnectionsPerIp},
+                          {"maxRoomsPerIp", limits_.maxRoomsPerIp},
                           {"messageBurst", limits_.wsMessageBurst},
                           {"messageRefillPerSecond", limits_.wsMessageRefillPerSecond},
                           {"maxInvalidMessagesPerConnection", limits_.maxInvalidMessagesPerConnection},
@@ -265,6 +266,25 @@ namespace arena
     return result;
   }
 
+  nlohmann::json GameServer::cachedQuery(const std::string &key, const std::function<nlohmann::json()> &query) const
+  {
+    // Aggregates scan the whole match table; one result serves every visitor
+    // for a few seconds. Holding the lock also collapses concurrent misses.
+    std::lock_guard<std::mutex> lock(queryCacheMutex_);
+    const auto now = std::chrono::steady_clock::now();
+    if (const auto hit = queryCache_.find(key); hit != queryCache_.end() && now < hit->second.expiresAt)
+    {
+      return hit->second.value;
+    }
+    nlohmann::json value = query();
+    if (queryCache_.size() >= queryCacheLimit_)
+    {
+      queryCache_.clear();
+    }
+    queryCache_[key] = {now + std::chrono::seconds(queryCacheSeconds_), value};
+    return value;
+  }
+
   nlohmann::json GameServer::leaderboardJson(const std::string &roomCode) const
   {
     const std::string room = roomCode.empty() ? "" : sanitizeRoomCode(roomCode);
@@ -272,7 +292,8 @@ namespace arena
     {
       try
       {
-        return persistence_->leaderboardJson(10, room);
+        return cachedQuery("leaderboard:" + room, [&]
+                           { return persistence_->leaderboardJson(10, room); });
       }
       catch (const std::exception &e)
       {
@@ -287,20 +308,39 @@ namespace arena
   nlohmann::json GameServer::matchesJson(const std::string &roomCode) const
   {
     const std::string room = roomCode.empty() ? "" : sanitizeRoomCode(roomCode);
+    nlohmann::json result;
     if (persistence_ && persistence_->enabled())
     {
       try
       {
-        return persistence_->matchesJson(20, room);
+        result = cachedQuery("matches:" + room, [&]
+                             { return persistence_->matchesJson(20, room); });
       }
       catch (const std::exception &e)
       {
         std::cerr << "PostgreSQL matches read failed, falling back to JSON state: " << e.what() << '\n';
       }
     }
-
-    std::lock_guard<std::mutex> lock(mutex_);
-    return matchesJsonLocked(20, room);
+    if (result.is_null())
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      result = matchesJsonLocked(20, room);
+    }
+    if (room.empty())
+    {
+      // A room code is the invitation to that room. Only callers that already
+      // name a room may see it; the global history must not hand codes out.
+      for (auto &match : result.at("matches"))
+      {
+        const bool listed = match.value("room", "public") == "public";
+        match["private"] = !listed;
+        if (!listed)
+        {
+          match["room"] = nullptr;
+        }
+      }
+    }
+    return result;
   }
 
   std::string GameServer::metricsText() const
@@ -347,7 +387,7 @@ namespace arena
       leaderboardEntries = leaderboard_.size();
       matchHistorySize = matchHistory_.size();
       activeWsConnections = sessionAbuse_.size();
-      activeRemoteAddresses = connectionsByIp_.size();
+      activeRemoteAddresses = addresses_.size();
       tickSamples.assign(recentTickDurationsUs_.begin(), recentTickDurationsUs_.end());
     }
 
