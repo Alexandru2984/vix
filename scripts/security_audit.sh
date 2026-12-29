@@ -17,10 +17,11 @@ require_text() {
 
 require_absent() {
   local pattern="$1"
-  local path="$2"
-  if rg -q "${pattern}" "${path}"; then
-    fail "unexpected '${pattern}' in ${path}"
-  fi
+  shift
+  local status=0
+  rg -q "${pattern}" "$@" || status=$?
+  # A missing path must not pass as "nothing found".
+  [[ "${status}" -eq 1 ]] || fail "unexpected '${pattern}' in $* (or the path is missing)"
 }
 
 if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -100,8 +101,8 @@ require_absent 'APP_HOST=0\.0\.0\.0' systemd/vix-arena.service.example
 require_absent 'User=micu' systemd deploy/systemd
 require_absent "connect-src 'self' ws: wss:" src/main.cpp
 require_absent "'unsafe-inline'" src/main.cpp
-require_absent '<style>' public/docs.html public/index.html public/stats.html
-require_absent 'innerHTML' public/app.js public/stats.js
+require_absent '<style|\sstyle=|\son[a-z]+=' public/index.html public/ro.html public/docs.html public/stats.html public/offline.html public/404.html
+require_absent 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function' public/js public/sw.js
 require_absent 'password *= *"[^"]+"' src public scripts docs README.md CMakeLists.txt systemd
 require_absent 'api[_-]?key *= *"[^"]+"' src public scripts docs README.md CMakeLists.txt systemd
 require_absent 'BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY' src public scripts docs README.md CMakeLists.txt systemd

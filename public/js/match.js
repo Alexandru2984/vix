@@ -19,7 +19,7 @@ export class Match {
     this.orbViews = new Map();
     this.clockSamples = [];
     this.inputs = [{ at: 0, x: 0, y: 0 }];
-    this.dashes = [];
+    this.lastDash = null;
     this.facing = { x: 1, y: 0 };
     this.predicted = null;
     this.offset = { x: 0, y: 0 };
@@ -92,13 +92,13 @@ export class Match {
   }
 
   // Shows our own dash immediately; the replay below keeps it until the
-  // server has had time to confirm it.
+  // cooldown in a snapshot proves that the server has applied it.
   dash(now) {
     const { me } = this;
     if (!me || !this.predicted || me.abilities.dashCooldownMs || this.state.round.phase !== "active") return false;
-    if (now - (this.dashes.at(-1)?.at ?? -Infinity) < 600) return false;
+    if (this.lastDash && now - this.lastDash.at < 600) return false;
     const from = { ...this.predicted };
-    this.dashes = [{ at: now, ...this.facing }];
+    this.lastDash = { at: now, ...this.facing };
     dashPlayer(this.predicted, this.facing, this.map, this.movement(me));
     this.offset.x += from.x - this.predicted.x;
     this.offset.y += from.y - this.predicted.y;
@@ -114,11 +114,16 @@ export class Match {
     const next = { x: me.x, y: me.y };
     const movement = this.movement(me);
     const step = 1000 / 60;
-    for (let time = now - Math.min(this.rtt, 400) - 25; time < now; time += step) {
-      const dash = this.dashes.find((item) => item.at >= time && item.at < time + step);
-      if (dash) dashPlayer(next, dash, this.map, movement);
+    const delay = Math.min(this.rtt, 400) + 25;
+    let dash = this.lastDash && !me.abilities.dashCooldownMs && now - this.lastDash.at < delay + 300 ? this.lastDash : null;
+    for (let time = now - delay; time < now; time += step) {
+      if (dash && dash.at < time + step) {
+        dashPlayer(next, dash, this.map, movement);
+        dash = null;
+      }
       movePlayer(next, this.inputAt(time), Math.min(step, now - time) / 1000, this.map, movement);
     }
+    if (dash) dashPlayer(next, dash, this.map, movement);
     if (this.predicted) {
       this.offset.x += this.predicted.x - next.x;
       this.offset.y += this.predicted.y - next.y;

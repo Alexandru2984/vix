@@ -1,81 +1,82 @@
-import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
-export async function joinArena(page: Page, namePrefix = "E2E") {
-  await page.goto("/");
-  await expect(page.locator("#arena")).toBeVisible();
-  await expect(page.locator("#status")).toHaveText(/online|connecting/);
-  await expect(page.locator("#status")).toHaveText("online", { timeout: 10_000 });
+type Player = { id: string; name: string; x: number; y: number; score: number; bot: boolean };
+type Message = Record<string, any>;
 
-  const name = `${namePrefix}-${Date.now().toString(36).slice(-6)}`;
+// Follows what the server really sends, so tests check effects and not markup.
+export class Wire {
+  messages: Message[] = [];
+  players = new Map<string, Player>();
+  round: Message = {};
+  me = "";
+
+  constructor(page: Page) {
+    page.on("websocket", (socket) => socket.on("framereceived", ({ payload }) => {
+      const message = JSON.parse(String(payload)) as Message;
+      if (message.type === "welcome") this.me = message.id ?? "";
+      if (message.type === "snapshot") this.players.clear();
+      if (message.type.startsWith("snapshot")) {
+        for (const player of message.players ?? []) this.players.set(player.id, player);
+        for (const id of message.removedPlayers ?? []) this.players.delete(id);
+        if (message.round) this.round = message.round;
+      } else this.messages.push(message);
+    }));
+  }
+
+  get player() { return this.players.get(this.me)!; }
+  count(type: string) { return this.messages.filter((message) => message.type === type).length; }
+}
+
+export const uniqueRoom = (prefix = "qa") => `${prefix}-${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`;
+
+export async function join(page: Page, { name = "Tester", room = uniqueRoom(), path = "/" } = {}) {
+  const wire = new Wire(page);
+  await page.goto(`${path}?room=${room}`);
   await page.locator("#nameInput").fill(name);
-  await page.locator("#roomInput").fill(`qa-${Date.now().toString(36).slice(-5)}`);
-  await page.locator("#joinBtn").click();
-
-  await expect(page.locator("#joinPanel")).toBeHidden({ timeout: 10_000 });
-  await expect(page.locator("#players")).not.toHaveText("0", { timeout: 10_000 });
-  await expect(page.locator("#objectiveLabel")).not.toHaveText("Join arena", { timeout: 10_000 });
-  await page.waitForTimeout(700);
-  return name;
+  await page.locator("#playBtn").click();
+  await expect(page.locator("#hud")).toBeVisible();
+  await expect(page.locator("#lobby")).toBeHidden();
+  await expect.poll(() => Boolean(wire.player)).toBe(true);
+  return { wire, room, name };
 }
 
-export async function expectCanvasHasContent(page: Page) {
-  await expect.poll(async () => {
-    return page.locator("#arena").evaluate((canvas) => {
-      const c = canvas as HTMLCanvasElement;
-      const ctx = c.getContext("2d");
-      if (!ctx || c.width < 1 || c.height < 1) return 0;
+export const isTouch = (project: string) => project !== "desktop";
 
-      const colors = new Set<string>();
-      const stepX = Math.max(1, Math.floor(c.width / 24));
-      const stepY = Math.max(1, Math.floor(c.height / 16));
-      for (let y = Math.floor(stepY / 2); y < c.height; y += stepY) {
-        for (let x = Math.floor(stepX / 2); x < c.width; x += stepX) {
-          const pixel = ctx.getImageData(x, y, 1, 1).data;
-          colors.add(`${pixel[0]},${pixel[1]},${pixel[2]},${pixel[3]}`);
-        }
-      }
-      return colors.size;
-    });
-  }, { timeout: 10_000 }).toBeGreaterThan(8);
-}
-
-export async function saveViewportScreenshot(page: Page, testInfo: TestInfo, name: string) {
-  await page.screenshot({
-    path: testInfo.outputPath(`${name}.png`),
-    fullPage: false
-  });
+export function collectErrors(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  return errors;
 }
 
 export async function expectNoHorizontalOverflow(page: Page) {
-  const overflow = await page.evaluate(() => {
-    const doc = document.documentElement;
-    return {
-      scrollWidth: doc.scrollWidth,
-      clientWidth: doc.clientWidth,
-      bodyScrollWidth: document.body.scrollWidth,
-      bodyClientWidth: document.body.clientWidth
-    };
-  });
-  expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth + 2);
-  expect(overflow.bodyScrollWidth).toBeLessThanOrEqual(overflow.bodyClientWidth + 2);
+  const { scroll, client } = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
+  expect(scroll).toBeLessThanOrEqual(client);
 }
 
-export async function expectNoOverlap(a: Locator, b: Locator) {
-  const boxes = await Promise.all([a.boundingBox(), b.boundingBox()]);
-  if (!boxes[0] || !boxes[1]) return;
-  const [one, two] = boxes;
-  const separated =
-    one.x + one.width <= two.x ||
-    two.x + two.width <= one.x ||
-    one.y + one.height <= two.y ||
-    two.y + two.height <= one.y;
-  expect(separated, `${await a.evaluate((el) => el.id || el.className)} overlaps ${await b.evaluate((el) => el.id || el.className)}`).toBe(true);
+export async function expectInsideViewport(page: Page, ...selectors: string[]) {
+  const { width, height } = page.viewportSize()!;
+  for (const selector of selectors) {
+    const box = await page.locator(selector).boundingBox();
+    expect(box, selector).not.toBeNull();
+    expect(box!.x >= 0 && box!.y >= 0 && box!.x + box!.width <= width + 0.5 && box!.y + box!.height <= height + 0.5, `${selector} leaves the screen: ${JSON.stringify(box)}`).toBe(true);
+  }
 }
 
-export async function expectMinTouchTarget(locator: Locator, minSize = 44) {
-  await expect(locator).toBeVisible();
-  const box = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  expect(box!.width).toBeGreaterThanOrEqual(minSize);
-  expect(box!.height).toBeGreaterThanOrEqual(minSize);
+export async function expectApart(page: Page, ...selectors: string[]) {
+  const boxes = await Promise.all(selectors.map(async (selector) => ({ selector, box: (await page.locator(selector).boundingBox())! })));
+  for (const [index, a] of boxes.entries()) {
+    for (const b of boxes.slice(index + 1)) {
+      const apart = a.box.x + a.box.width <= b.box.x || b.box.x + b.box.width <= a.box.x || a.box.y + a.box.height <= b.box.y || b.box.y + b.box.height <= a.box.y;
+      expect(apart, `${a.selector} overlaps ${b.selector}`).toBe(true);
+    }
+  }
+}
+
+export async function expectTouchTarget(locator: Locator, size = 44) {
+  for (const target of await locator.all()) {
+    if (!(await target.isVisible())) continue;
+    const box = (await target.boundingBox())!;
+    expect(Math.min(box.width, box.height), await target.evaluate((element) => element.id || element.textContent)).toBeGreaterThanOrEqual(size);
+  }
 }

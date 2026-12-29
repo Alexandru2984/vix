@@ -318,13 +318,13 @@ dialog h3 { margin: 24px 0 10px; font-size: 19px; }
 /* ---- Documents: guide, statistics, offline, not found ---- */
 
 .page { background: #fff; }
-.page > header { padding: 20px clamp(var(--edge), 5vw, 80px) clamp(28px, 5vh, 56px); background: var(--court); color: #fff; border-bottom: 8px solid var(--ink); }
-.page > header nav { display: flex; flex-wrap: wrap; gap: 4px 26px; font-weight: 700; }
-.page > header nav a { padding: 8px 0; text-decoration: none; }
-.page > header nav a:hover { text-decoration: underline; }
-.page > header :focus-visible { outline-color: #fff; box-shadow: 0 0 0 6px var(--ink); }
+.page > :is(header, .lead) { padding: 20px clamp(var(--edge), 5vw, 80px) clamp(28px, 5vh, 56px); background: var(--court); color: #fff; border-bottom: 8px solid var(--ink); }
+.page > :is(header, .lead) nav { display: flex; flex-wrap: wrap; gap: 4px 26px; font-weight: 700; }
+.page > :is(header, .lead) nav a { padding: 8px 0; text-decoration: none; }
+.page > :is(header, .lead) nav a:hover { text-decoration: underline; }
+.page > :is(header, .lead) :focus-visible { outline-color: #fff; box-shadow: 0 0 0 6px var(--ink); }
 .page h1 { margin-top: clamp(28px, 7vh, 72px); font-size: clamp(42px, 8vw, 104px); line-height: 0.92; letter-spacing: -0.035em; text-wrap: balance; }
-.page > header p { max-width: 40em; margin-top: 18px; font-size: 19px; font-weight: 550; }
+.page > :is(header, .lead) p { max-width: 40em; margin-top: 18px; font-size: 19px; font-weight: 550; }
 .page main { padding: clamp(32px, 6vh, 72px) clamp(var(--edge), 5vw, 80px) 96px; }
 .page main h2 { margin: 56px 0 16px; font-size: clamp(26px, 3.4vw, 40px); }
 .page main > :first-child, .page main section:first-child h2 { margin-top: 0; }
@@ -392,6 +392,7 @@ dialog h3 { margin: 24px 0 10px; font-size: 19px; }
   .stick div { position: absolute; inset: 32px; border-radius: 50%; background: #fff; }
   .stick.held { background: rgb(23 20 43 / 0.45); }
   .coach { width: max-content; bottom: calc(var(--pad-b) + 210px); }
+  .in-match .toast { bottom: calc(212px + env(safe-area-inset-bottom)); }
   .chatting .abilities, .chatting .stick, .chatting .spectator { display: none; }
 }
 

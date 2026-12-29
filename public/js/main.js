@@ -15,6 +15,14 @@ import { local, readJson, session } from "./storage.js";
 const minInputGapMs = 75;
 const heartbeatMs = 250;
 const activeKey = "vix.active";
+const serverErrors = {
+  "arena full": "This room is full. Try another mode or create a private room.",
+  "too many active rooms": "Too many rooms are open right now. Try a public match.",
+  "too many rooms from your network": "You already have too many private rooms open. Close one and try again.",
+  "too many spectators": "Too many people are watching this room.",
+  "joining too fast": "Too many attempts. Wait a few seconds.",
+  "chat rate limit": "You are writing too fast. Wait a second."
+};
 
 const progress = new Progress();
 const renderer = new Renderer($("arena"));
@@ -139,8 +147,8 @@ function receive(message) {
     case "emote": showEmote(message); break;
     case "ability": showAbility(message); break;
     case "error":
-      if (!match) fail(message.message);
-      else if (message.message === "chat rate limit") toast(t(message.message));
+      if (!match) fail(serverErrors[message.message] || message.message);
+      else if (message.message === "chat rate limit") toast(t(serverErrors[message.message]));
       break;
     default: break;
   }
@@ -383,7 +391,7 @@ $("spectatorNext").addEventListener("click", () => {
   const players = match?.standings || [];
   if (players.length) watching = players[(players.findIndex((player) => player.id === watching) + 1) % players.length].id;
 });
-$("inviteBtn").addEventListener("click", async () => toast(await shareLink(roomLink(wanted.room))));
+$("inviteBtn").addEventListener("click", async () => { $("menuDialog").close(); toast(await shareLink(roomLink(wanted.room))); });
 $("shareBtn").addEventListener("click", async () => { if (lastResult?.score !== undefined) toast(await shareResult(lastResult, roomLink("public"))); });
 $("volumeInput").addEventListener("input", (event) => changeVolume(Number(event.target.value)));
 $("effectsInput").addEventListener("change", (event) => {

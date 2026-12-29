@@ -8,7 +8,7 @@ cd "${ROOT_DIR}"
 "${ROOT_DIR}/scripts/security_audit.sh"
 node "${ROOT_DIR}/scripts/security_regression.mjs"
 node "${ROOT_DIR}/scripts/gameplay_regression.mjs"
-node --test "${ROOT_DIR}/tests/browser-storage.test.cjs"
+npm run --silent test:unit
 npm audit --audit-level=low
 "${ROOT_DIR}/scripts/benchmark_tooling_check.sh"
 SKIP_BUILD=true "${ROOT_DIR}/scripts/e2e.sh"

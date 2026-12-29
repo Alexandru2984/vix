@@ -5,11 +5,11 @@ const baseURL = process.env.BASE_URL ?? "http://127.0.0.1:18180";
 export default defineConfig({
   testDir: "./e2e",
   timeout: 30_000,
-  workers: 1,
+  workers: 3,
   expect: {
     timeout: 7_500
   },
-  fullyParallel: false,
+  fullyParallel: true,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI
     ? [["list"], ["html", { open: "never" }]]
@@ -19,8 +19,7 @@ export default defineConfig({
     actionTimeout: 10_000,
     navigationTimeout: 15_000,
     screenshot: "only-on-failure",
-    trace: "retain-on-failure",
-    video: "retain-on-failure"
+    trace: "retain-on-failure"
   },
   projects: [
     {
