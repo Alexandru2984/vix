@@ -51,8 +51,11 @@ endif()
 include(CTest)
 
 set(ARENA_CORE_SOURCES
+  src/GameHistory.cpp
+  src/GameReports.cpp
   src/GameServer.cpp
-  src/Player.cpp
+  src/GameSimulation.cpp
+  src/GameSnapshots.cpp
   src/Persistence.cpp
   src/World.cpp
   src/Protocol.cpp
@@ -64,8 +67,12 @@ add_library(vix-arena-core STATIC ${ARENA_CORE_SOURCES})
 target_include_directories(vix-arena-core PUBLIC src)
 target_link_libraries(vix-arena-core PUBLIC ${VIX_BOOST_TARGET} nlohmann_json::nlohmann_json Threads::Threads ${VIX_LIBPQXX_TARGET})
 
+target_precompile_headers(vix-arena-core PRIVATE
+  <nlohmann/json.hpp> <algorithm> <chrono> <functional> <memory> <mutex> <random> <string> <unordered_map> <vector>)
+
 add_executable(vix-arena src/main.cpp)
 target_link_libraries(vix-arena PRIVATE vix-arena-core)
+target_precompile_headers(vix-arena PRIVATE <boost/asio.hpp> <boost/beast.hpp> <boost/beast/websocket.hpp> <nlohmann/json.hpp>)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(vix-arena-core PRIVATE -Wall -Wextra -Wpedantic)
