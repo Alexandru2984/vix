@@ -508,8 +508,10 @@ INSERT INTO vix_match_players (
           record.endedAt,
           participant.id,
           participant.name,
-          participant.bot,
-          participant.winner,
+          // As 0 or 1: a libpqxx built as C++17 (Ubuntu 24.04) lacks a symbol
+          // that its headers need to convert bool in C++20.
+          static_cast<int>(participant.bot),
+          static_cast<int>(participant.winner),
           participant.score,
           participant.orbPickups,
           participant.powerups,
