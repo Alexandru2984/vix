@@ -825,7 +825,16 @@ namespace
       }
       else if (target == "/api/leaderboard")
       {
-        res = makeResponse(req_, http::status::ok, game_.leaderboardJson(roomFilter).dump(), "application/json; charset=utf-8");
+        const std::string period = queryParam(query, "period");
+        const int days = period == "day" ? 1 : period == "week" ? 7 : 0;
+        if (days == 0 && !period.empty() && period != "all")
+        {
+          res = makeResponse(req_, http::status::bad_request, R"({"error":"period must be day, week or all"})", "application/json; charset=utf-8");
+        }
+        else
+        {
+          res = makeResponse(req_, http::status::ok, game_.leaderboardJson(roomFilter, days).dump(), "application/json; charset=utf-8");
+        }
       }
       else if (target == "/api/matches")
       {
@@ -1088,6 +1097,8 @@ int runServer(bool migrateOnly)
   gameLimits.maxConnectionsPerIp = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_CONNECTIONS_PER_IP", static_cast<int>(gameLimits.maxConnectionsPerIp))));
   gameLimits.maxRoomsPerIp = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_ROOMS_PER_IP", static_cast<int>(gameLimits.maxRoomsPerIp))));
   gameLimits.unjoinedTimeoutSeconds = std::max(5, envInt(fileEnv, "UNJOINED_TIMEOUT_SECONDS", gameLimits.unjoinedTimeoutSeconds));
+  gameLimits.roundSeconds = std::clamp(envInt(fileEnv, "ROUND_SECONDS", gameLimits.roundSeconds), 5, 3600);
+  gameLimits.intermissionSeconds = std::clamp(envInt(fileEnv, "INTERMISSION_SECONDS", gameLimits.intermissionSeconds), 2, 120);
   gameLimits.stalePlayerSeconds = std::max(1, envInt(fileEnv, "STALE_PLAYER_SECONDS", gameLimits.stalePlayerSeconds));
   gameLimits.resumeGraceSeconds = std::max(0, envInt(fileEnv, "RESUME_GRACE_SECONDS", gameLimits.resumeGraceSeconds));
   gameLimits.wsMessageBurst = std::max(1.0, envDouble(fileEnv, "WS_MESSAGE_BURST", gameLimits.wsMessageBurst));

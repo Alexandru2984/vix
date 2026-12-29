@@ -3,34 +3,36 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
-#include <latch>
-#include <memory>
-#include <sstream>
-#include <unordered_map>
+#include <string>
 #include <utility>
 
 #include "GameInternal.hpp"
-#include "Protocol.hpp"
 #include "Utils.hpp"
-#include "Validation.hpp"
 
 namespace arena
 {
   using namespace detail;
 
+  const World &GameServer::worldFor(const RoomState &room)
+  {
+    return World::maps()[room.map];
+  }
+
   void GameServer::step(double dt)
   {
     const auto now = std::chrono::steady_clock::now();
-    for (const std::string &roomCode : activeRoomCodesLocked())
+    const std::vector<std::string> activeRooms = activeRoomCodesLocked();
+    for (const std::string &roomCode : activeRooms)
     {
       RoomState &room = roomStateLocked(roomCode);
       ensureOrbsLocked(room);
       ensurePowerupsLocked(room);
       ensureHazardsLocked(room);
       updateRoundLocked(room, roomCode);
+      if (!room.intermission)
+      {
+        updateRoomFeaturesLocked(room, roomCode, now);
+      }
     }
 
     ensureBotsLocked(now);
@@ -44,58 +46,80 @@ namespace arena
       }
       double dx = 0.0;
       double dy = 0.0;
-
-      if (player.input.left)
-        dx -= 1.0;
-      if (player.input.right)
-        dx += 1.0;
-      if (player.input.up)
-        dy -= 1.0;
-      if (player.input.down)
-        dy += 1.0;
+      if (player.input.analog)
+      {
+        dx = player.input.ax;
+        dy = player.input.ay;
+      }
+      else
+      {
+        dx = (player.input.right ? 1.0 : 0.0) - (player.input.left ? 1.0 : 0.0);
+        dy = (player.input.down ? 1.0 : 0.0) - (player.input.up ? 1.0 : 0.0);
+      }
 
       const double len = std::sqrt(dx * dx + dy * dy);
-      if (len > 0.0)
+      if (len > 1.0)
       {
         dx /= len;
         dy /= len;
-        player.facingX = dx;
-        player.facingY = dy;
+      }
+      if (len > 0.05)
+      {
+        player.facingX = dx / std::min(len, 1.0);
+        player.facingY = dy / std::min(len, 1.0);
       }
 
-      const double speed = playerSpeed_ * (now < player.speedBoostUntil ? speedBoostMultiplier_ : 1.0);
-      const double nextX = player.x + dx * speed * dt;
-      const double nextY = player.y + dy * speed * dt;
+      const RoomState &room = roomStateLocked(player.roomCode);
+      const World &world = worldFor(room);
+      const double speed = playerSpeed_ *
+                           (now < player.speedBoostUntil ? speedBoostMultiplier_ : 1.0) *
+                           (now < player.slowedUntil ? frostMultiplier_ : 1.0) *
+                           (room.crownHolder == player.id ? crownHolderMultiplier_ : 1.0);
       const bool phasing = now < player.shieldUntil;
 
-      double candidateX = nextX;
+      double candidateX = player.x + dx * speed * dt;
       double candidateY = player.y;
-      world_.clampToBounds(candidateX, candidateY);
-      if (phasing || !world_.collides(candidateX, candidateY))
+      world.clampToBounds(candidateX, candidateY);
+      if (phasing || !world.collides(candidateX, candidateY))
       {
         player.x = candidateX;
       }
 
       candidateX = player.x;
-      candidateY = nextY;
-      world_.clampToBounds(candidateX, candidateY);
-      if (phasing || !world_.collides(candidateX, candidateY))
+      candidateY = player.y + dy * speed * dt;
+      world.clampToBounds(candidateX, candidateY);
+      if (phasing || !world.collides(candidateX, candidateY))
       {
         player.y = candidateY;
       }
+      else if (world.collides(player.x, player.y))
+      {
+        // A shield that ends inside an obstacle would trap its owner.
+        const auto [x, y] = world.randomSpawn(rng_);
+        player.x = x;
+        player.y = y;
+      }
     }
 
-    for (const std::string &roomCode : activeRoomCodesLocked())
+    for (const std::string &roomCode : activeRooms)
     {
-      RoomState &room = roomStateLocked(roomCode);
-      if (room.intermission)
+      const auto it = rooms_.find(roomCode);
+      if (it == rooms_.end() || it->second.intermission)
       {
         continue;
       }
+      RoomState &room = it->second;
       handleOrbPickupsLocked(room, roomCode);
       handlePowerupPickupsLocked(room, roomCode);
       handleHazardsLocked(room, roomCode, dt);
-      handleControlZoneLocked(room, roomCode, dt);
+      if (room.mode == GameMode::Crown)
+      {
+        handleCrownLocked(room, roomCode, dt);
+      }
+      else
+      {
+        handleControlZoneLocked(room, roomCode, dt);
+      }
     }
   }
 
@@ -120,6 +144,70 @@ namespace arena
     while (room.hazards.size() < targetHazardCount_)
     {
       room.hazards.push_back(spawnHazardLocked(room));
+    }
+  }
+
+  void GameServer::resetRoomObjectsLocked(RoomState &room, std::chrono::steady_clock::time_point now)
+  {
+    room.zoneX = controlZoneX_;
+    room.zoneY = controlZoneY_;
+    room.zoneMovesAt = now + std::chrono::seconds(zoneMoveSeconds_);
+    room.goldenOrbAt = now + std::chrono::seconds(goldenOrbIntervalSeconds_);
+    room.frenzy = false;
+    room.crownHolder.clear();
+    room.crownX = controlZoneX_;
+    room.crownY = controlZoneY_;
+    room.teamCarry = {};
+    room.orbs.clear();
+    ensureOrbsLocked(room);
+    room.powerups.clear();
+    ensurePowerupsLocked(room);
+    room.hazards.clear();
+    ensureHazardsLocked(room);
+  }
+
+  void GameServer::updateRoomFeaturesLocked(RoomState &room, const std::string &roomCode, std::chrono::steady_clock::time_point now)
+  {
+    if (!room.frenzy && now - room.roundStartedAt >= std::chrono::seconds(limits_.roundSeconds - std::min(frenzySeconds_, limits_.roundSeconds / 2)))
+    {
+      room.frenzy = true;
+      addEventLocked(roomCode, {.type = "frenzy", .text = "Final stretch: orbs count double"});
+    }
+
+    const bool goldenPresent = std::any_of(room.orbs.begin(), room.orbs.end(), [](const Orb &orb)
+                                           { return orb.golden; });
+    if (!goldenPresent && now >= room.goldenOrbAt)
+    {
+      Orb golden = spawnOrbLocked(room);
+      golden.golden = true;
+      golden.value = goldenOrbValue_;
+      golden.color = "#ffb300";
+      room.orbs.push_back(std::move(golden));
+      addEventLocked(roomCode, {.type = "golden", .text = "A golden orb appeared", .value = goldenOrbValue_});
+    }
+
+    if (room.mode != GameMode::Crown && now >= room.zoneMovesAt)
+    {
+      room.zoneMovesAt = now + std::chrono::seconds(zoneMoveSeconds_);
+      const World &world = worldFor(room);
+      std::uniform_real_distribution<double> xdist(controlZoneRadius_ + 40.0, world.width() - controlZoneRadius_ - 40.0);
+      std::uniform_real_distribution<double> ydist(controlZoneRadius_ + 40.0, world.height() - controlZoneRadius_ - 40.0);
+      for (int attempt = 0; attempt < 80; ++attempt)
+      {
+        const double x = xdist(rng_);
+        const double y = ydist(rng_);
+        const bool near = distanceSq(x, y, room.zoneX, room.zoneY) < 420.0 * 420.0;
+        const double clearance = controlZoneRadius_ + hazardRadius_ + 20.0;
+        const bool dangerous = std::any_of(room.hazards.begin(), room.hazards.end(), [&](const Hazard &hazard)
+                                           { return distanceSq(x, y, hazard.x, hazard.y) < clearance * clearance; });
+        if (!near && !dangerous && !world.collides(x, y, controlZoneRadius_ * 0.6))
+        {
+          room.zoneX = x;
+          room.zoneY = y;
+          addEventLocked(roomCode, {.type = "zone_move", .text = "The control zone moved"});
+          break;
+        }
+      }
     }
   }
 
@@ -149,12 +237,7 @@ namespace arena
 
   bool GameServer::canCreateRoomLocked(const std::string &roomCode) const
   {
-    const std::string normalized = roomCode.empty() ? "public" : roomCode;
-    if (rooms_.contains(normalized))
-    {
-      return true;
-    }
-    return rooms_.size() < limits_.maxActiveRooms;
+    return rooms_.contains(roomCode) || rooms_.size() < limits_.maxActiveRooms;
   }
 
   void GameServer::pruneEmptyRoomLocked(const std::string &roomCode)
@@ -171,185 +254,66 @@ namespace arena
     chatHistoryByRoom_.erase(roomCode);
   }
 
-  void GameServer::ensureBotsLocked(std::chrono::steady_clock::time_point now)
+  std::unordered_map<std::string, Player>::iterator GameServer::erasePlayerLocked(std::unordered_map<std::string, Player>::iterator it)
   {
-    std::unordered_map<std::string, std::size_t> humanRooms;
+    if (const auto room = rooms_.find(it->second.roomCode); room != rooms_.end())
+    {
+      if (room->second.crownHolder == it->first)
+      {
+        dropCrownLocked(room->second);
+      }
+      if (it->second.team >= 0 && !room->second.intermission)
+      {
+        room->second.teamCarry[static_cast<std::size_t>(it->second.team)] += it->second.score;
+      }
+    }
+    return players_.erase(it);
+  }
+
+  void GameServer::erasePlayersLocked(const std::function<bool(const Player &)> &match)
+  {
+    for (auto it = players_.begin(); it != players_.end();)
+    {
+      it = match(it->second) ? erasePlayerLocked(it) : std::next(it);
+    }
+  }
+
+  int GameServer::balancedTeamLocked(const std::string &roomCode, bool forBot) const
+  {
+    std::array<int, 2> humans{};
+    std::array<int, 2> total{};
     for (const auto &[_, player] : players_)
     {
-      if (!player.bot)
+      if (player.roomCode == roomCode && player.team >= 0 && !player.detached())
       {
-        ++humanRooms[player.roomCode];
+        ++total[static_cast<std::size_t>(player.team)];
+        humans[static_cast<std::size_t>(player.team)] += player.bot ? 0 : 1;
       }
     }
-
-    if (humanRooms.empty())
+    // Humans spread out over both sides first; bots only fill up the numbers.
+    if (!forBot && humans[0] != humans[1])
     {
-      removeBotsLocked();
-      return;
+      return humans[0] < humans[1] ? 0 : 1;
     }
-
-    for (const auto &[roomCode, humans] : humanRooms)
-    {
-      const std::size_t desiredBots = std::min(maxBots_, targetPlayersWithBots_ > humans ? targetPlayersWithBots_ - humans : 0);
-      while (botCountLocked(roomCode) < desiredBots && humanCountLocked(roomCode) + botCountLocked(roomCode) < limits_.maxPlayersPerRoom)
-      {
-        Player bot = spawnBotLocked(now, roomCode);
-        const std::string id = bot.id;
-        const std::string name = bot.name;
-        players_[id] = std::move(bot);
-        addEventLocked("bot", name + " booted into the arena", roomCode);
-      }
-
-      while (botCountLocked(roomCode) > desiredBots)
-      {
-        auto it = std::find_if(players_.begin(), players_.end(), [&](const auto &entry)
-                               { return entry.second.bot && entry.second.roomCode == roomCode; });
-        if (it == players_.end())
-          break;
-        addEventLocked("bot", it->second.name + " left the arena", roomCode);
-        players_.erase(it);
-      }
-    }
-
-    for (auto it = players_.begin(); it != players_.end();)
-    {
-      if (it->second.bot && !humanRooms.contains(it->second.roomCode))
-      {
-        addEventLocked("bot", it->second.name + " left the arena", it->second.roomCode);
-        it = players_.erase(it);
-      }
-      else
-      {
-        ++it;
-      }
-    }
+    return total[0] <= total[1] ? 0 : 1;
   }
 
-  void GameServer::removeBotsLocked(const std::string &roomCode)
+  std::array<int, 2> GameServer::teamScoresLocked(const RoomState &room, const std::string &roomCode) const
   {
-    for (auto it = players_.begin(); it != players_.end();)
+    std::array<int, 2> scores = room.teamCarry;
+    for (const auto &[_, player] : players_)
     {
-      if (it->second.bot && (roomCode.empty() || it->second.roomCode == roomCode))
+      if (player.roomCode == roomCode && player.team >= 0)
       {
-        it = players_.erase(it);
-      }
-      else
-      {
-        ++it;
+        scores[static_cast<std::size_t>(player.team)] += player.score;
       }
     }
+    return scores;
   }
 
-  Player GameServer::spawnBotLocked(std::chrono::steady_clock::time_point now, const std::string &roomCode)
+  bool GameServer::isWinner(const RoomState &room, const Player &player)
   {
-    auto [x, y] = world_.randomSpawn(rng_);
-    const std::uint64_t n = nextBotNumber_++;
-
-    Player bot;
-    bot.id = "bot-" + std::to_string(n);
-    bot.name = "Bot " + std::to_string(n);
-    bot.color = randomColor();
-    bot.roomCode = roomCode;
-    bot.bot = true;
-    bot.x = x;
-    bot.y = y;
-    bot.lastSeen = now;
-    bot.lastInput = now;
-    bot.speedBoostUntil = now;
-    bot.dashReadyAt = now + std::chrono::milliseconds(700 + static_cast<int>((n % 4) * 220));
-    bot.shieldUntil = now;
-    bot.shieldReadyAt = now + std::chrono::milliseconds(1800 + static_cast<int>((n % 3) * 500));
-    bot.magnetUntil = now;
-    bot.magnetReadyAt = now + std::chrono::milliseconds(1200 + static_cast<int>((n % 5) * 350));
-    bot.nextBotDecisionAt = now;
-    bot.botTargetX = x;
-    bot.botTargetY = y;
-    chooseBotTargetLocked(bot, now);
-    return bot;
-  }
-
-  void GameServer::chooseBotTargetLocked(Player &bot, std::chrono::steady_clock::time_point now)
-  {
-    RoomState &room = roomStateLocked(bot.roomCode);
-    std::uniform_int_distribution<int> modeDist(0, 99);
-    const int mode = modeDist(rng_);
-
-    if (!room.orbs.empty() && mode < 68)
-    {
-      const auto best = std::min_element(room.orbs.begin(), room.orbs.end(), [&bot](const Orb &a, const Orb &b)
-                                         { return distanceSq(bot.x, bot.y, a.x, a.y) < distanceSq(bot.x, bot.y, b.x, b.y); });
-      bot.botTargetX = best->x;
-      bot.botTargetY = best->y;
-    }
-    else if (!room.powerups.empty() && mode < 86)
-    {
-      std::uniform_int_distribution<std::size_t> dist(0, room.powerups.size() - 1);
-      const auto &powerup = room.powerups[dist(rng_)];
-      bot.botTargetX = powerup.x;
-      bot.botTargetY = powerup.y;
-    }
-    else if (mode < 96)
-    {
-      bot.botTargetX = controlZoneX_;
-      bot.botTargetY = controlZoneY_;
-    }
-    else
-    {
-      std::uniform_real_distribution<double> xdist(World::playerRadius + 20.0, world_.width() - World::playerRadius - 20.0);
-      std::uniform_real_distribution<double> ydist(World::playerRadius + 20.0, world_.height() - World::playerRadius - 20.0);
-      bot.botTargetX = xdist(rng_);
-      bot.botTargetY = ydist(rng_);
-    }
-
-    std::uniform_int_distribution<int> delayDist(550, 1500);
-    bot.nextBotDecisionAt = now + std::chrono::milliseconds(delayDist(rng_));
-  }
-
-  void GameServer::updateBotsLocked(std::chrono::steady_clock::time_point now)
-  {
-    for (auto &[_, bot] : players_)
-    {
-      if (!bot.bot)
-        continue;
-
-      bot.lastSeen = now;
-      const double dx = bot.botTargetX - bot.x;
-      const double dy = bot.botTargetY - bot.y;
-      const double dist = std::sqrt(dx * dx + dy * dy);
-
-      if (dist < 36.0 || now >= bot.nextBotDecisionAt)
-      {
-        chooseBotTargetLocked(bot, now);
-      }
-
-      const double tx = bot.botTargetX - bot.x;
-      const double ty = bot.botTargetY - bot.y;
-      bot.input.left = tx < -18.0;
-      bot.input.right = tx > 18.0;
-      bot.input.up = ty < -18.0;
-      bot.input.down = ty > 18.0;
-
-      if (dist > 300.0 && now >= bot.dashReadyAt)
-      {
-        bot.dashReadyAt = now + std::chrono::milliseconds(dashCooldownMs_ + 700);
-        applyDashLocked(bot, now);
-        ++bot.roundAbilitiesUsed;
-        addEventLocked("dash", bot.name + " dashed", bot.roomCode);
-      }
-      RoomState &room = roomStateLocked(bot.roomCode);
-      if (!room.orbs.empty() && now >= bot.magnetReadyAt)
-      {
-        const auto nearby = std::count_if(room.orbs.begin(), room.orbs.end(), [&bot](const Orb &orb)
-                                          { return distanceSq(bot.x, bot.y, orb.x, orb.y) < magnetRadius_ * magnetRadius_; });
-        if (nearby >= 2)
-        {
-          bot.magnetUntil = now + std::chrono::milliseconds(magnetDurationMs_);
-          bot.magnetReadyAt = now + std::chrono::milliseconds(magnetCooldownMs_ + 900);
-          ++bot.roundAbilitiesUsed;
-          addEventLocked("magnet", bot.name + " activated magnet", bot.roomCode);
-        }
-      }
-    }
+    return room.lastWinnerTeam >= 0 ? player.team == room.lastWinnerTeam : !room.lastWinnerId.empty() && player.id == room.lastWinnerId;
   }
 
   void GameServer::updateRoundLocked(RoomState &room, const std::string &roomCode)
@@ -364,7 +328,7 @@ namespace arena
       return;
     }
 
-    if (now - room.roundStartedAt >= std::chrono::seconds(roundDurationSeconds_))
+    if (now - room.roundStartedAt >= std::chrono::seconds(limits_.roundSeconds))
     {
       finishRoundLocked(room, now, roomCode);
     }
@@ -375,42 +339,161 @@ namespace arena
     room.lastWinnerId.clear();
     room.lastWinnerName = "No winner";
     room.lastWinnerScore = 0;
+    room.lastWinnerTeam = -1;
 
-    for (const auto &[_, player] : players_)
+    if (room.mode == GameMode::Teams)
     {
-      if (player.roomCode != roomCode)
+      const auto scores = teamScoresLocked(room, roomCode);
+      if (scores[0] != scores[1])
       {
-        continue;
+        const std::size_t team = scores[0] > scores[1] ? 0 : 1;
+        room.lastWinnerTeam = static_cast<int>(team);
+        room.lastWinnerName = teamNames[team];
+        room.lastWinnerScore = scores[team];
       }
-      if (room.lastWinnerId.empty() || player.score > room.lastWinnerScore)
+    }
+    else
+    {
+      const Player *best = nullptr;
+      for (const auto &[_, player] : players_)
       {
-        room.lastWinnerId = player.id;
-        room.lastWinnerName = player.name;
-        room.lastWinnerScore = player.score;
+        if (player.roomCode != roomCode || player.score <= 0)
+        {
+          continue;
+        }
+        // Ties go to whoever collected more, then to the earlier arrival.
+        if (best == nullptr || player.score > best->score ||
+            (player.score == best->score && (player.roundOrbPickups > best->roundOrbPickups ||
+                                             (player.roundOrbPickups == best->roundOrbPickups && player.id < best->id))))
+        {
+          best = &player;
+        }
+      }
+      if (best != nullptr)
+      {
+        room.lastWinnerId = best->id;
+        room.lastWinnerName = best->name;
+        room.lastWinnerScore = best->score;
       }
     }
 
     room.intermission = true;
-    room.intermissionUntil = now + std::chrono::seconds(intermissionSeconds_);
+    room.intermissionUntil = now + std::chrono::seconds(limits_.intermissionSeconds);
+    room.results = resultsJsonLocked(room, roomCode);
+    room.voteOptions.clear();
+    for (const World &world : World::maps())
+    {
+      if (world.id() != worldFor(room).id())
+      {
+        room.voteOptions.push_back(world.id());
+      }
+    }
+    for (auto &[_, player] : players_)
+    {
+      if (player.roomCode == roomCode)
+      {
+        player.mapVote.clear();
+      }
+    }
     ++room.totalRoundsCompleted;
     ++totalRoundsCompleted_;
     recordRoundLocked(room, roomCode);
     stateDirty_ = !stateFile_.empty();
-    addEventLocked("round_end", room.lastWinnerName + " won round " + std::to_string(room.roundNumber) + " with " + std::to_string(room.lastWinnerScore) + " points", roomCode);
+    addEventLocked(roomCode, {.type = "round_end",
+                              .text = room.lastWinnerName + " won round " + std::to_string(room.roundNumber) + " with " + std::to_string(room.lastWinnerScore) + " points",
+                              .actorId = room.lastWinnerId,
+                              .actor = room.lastWinnerName,
+                              .value = room.lastWinnerScore});
+  }
+
+  nlohmann::json GameServer::resultsJsonLocked(const RoomState &room, const std::string &roomCode) const
+  {
+    std::vector<const Player *> standings;
+    for (const auto &[_, player] : players_)
+    {
+      if (player.roomCode == roomCode)
+      {
+        standings.push_back(&player);
+      }
+    }
+    std::sort(standings.begin(), standings.end(), [](const Player *a, const Player *b)
+              { return a->score != b->score ? a->score > b->score : a->name < b->name; });
+
+    nlohmann::json rows = nlohmann::json::array();
+    for (std::size_t i = 0; i < std::min<std::size_t>(standings.size(), 8); ++i)
+    {
+      const Player &player = *standings[i];
+      nlohmann::json row = {
+          {"id", player.id},
+          {"name", player.name},
+          {"color", player.color},
+          {"skin", player.skin},
+          {"bot", player.bot},
+          {"score", player.score},
+          {"orbs", player.roundOrbPickups},
+          {"steals", player.roundSteals},
+          {"winner", isWinner(room, player)}};
+      if (player.team >= 0)
+      {
+        row["team"] = player.team;
+      }
+      rows.push_back(std::move(row));
+    }
+
+    nlohmann::json awards = nlohmann::json::array();
+    const auto award = [&](const char *key, int Player::*stat)
+    {
+      const auto best = std::max_element(standings.begin(), standings.end(), [stat](const Player *a, const Player *b)
+                                         { return a->*stat < b->*stat; });
+      if (best != standings.end() && (*best)->*stat > 0)
+      {
+        awards.push_back({{"key", key}, {"id", (*best)->id}, {"name", (*best)->name}, {"value", (*best)->*stat}});
+      }
+    };
+    award("collector", &Player::roundOrbPickups);
+    award("thief", &Player::roundSteals);
+    if (room.mode == GameMode::Crown)
+    {
+      award("crown", &Player::roundCrownPoints);
+    }
+    else
+    {
+      award("zone", &Player::roundControlZonePoints);
+    }
+    return {{"standings", std::move(rows)}, {"awards", std::move(awards)}};
   }
 
   void GameServer::startNextRoundLocked(RoomState &room, std::chrono::steady_clock::time_point now, const std::string &roomCode)
   {
+    std::unordered_map<std::string, int> votes;
+    for (const auto &[_, player] : players_)
+    {
+      if (player.roomCode == roomCode && !player.mapVote.empty())
+      {
+        ++votes[player.mapVote];
+      }
+    }
+    int most = 0;
+    for (const auto &[_, count] : votes)
+    {
+      most = std::max(most, count);
+    }
+    std::vector<std::string> favourites;
+    std::copy_if(room.voteOptions.begin(), room.voteOptions.end(), std::back_inserter(favourites), [&](const std::string &id)
+                 { return votes[id] == most; });
+    if (!favourites.empty())
+    {
+      std::uniform_int_distribution<std::size_t> pick(0, favourites.size() - 1);
+      room.map = World::indexOf(favourites[pick(rng_)]) % World::maps().size();
+    }
+
     room.intermission = false;
+    room.results = nullptr;
+    room.voteOptions.clear();
     room.roundStartedAt = now;
     room.roundId = makeResumeToken();
     ++room.roundNumber;
-    room.orbs.clear();
-    ensureOrbsLocked(room);
-    room.powerups.clear();
-    ensurePowerupsLocked(room);
-    room.hazards.clear();
-    ensureHazardsLocked(room);
+    resetRoomObjectsLocked(room, now);
 
     for (auto &[_, player] : players_)
     {
@@ -418,31 +501,50 @@ namespace arena
       {
         continue;
       }
-      player.score = 0;
-      player.orbQuestProgress = 0;
-      player.controlCarry = 0.0;
-      player.hazardCarry = 0.0;
-      auto [x, y] = world_.randomSpawn(rng_);
+      const auto [x, y] = worldFor(room).randomSpawn(rng_);
       player.x = x;
       player.y = y;
+      player.score = 0;
+      player.orbQuestProgress = 0;
+      player.combo = 0;
+      player.mapVote.clear();
+      player.controlCarry = player.hazardCarry = player.crownCarry = 0.0;
       player.input = {};
-      player.speedBoostUntil = now;
-      player.dashReadyAt = now;
-      player.shieldUntil = now;
-      player.shieldReadyAt = now;
-      player.magnetUntil = now;
-      player.magnetReadyAt = now;
-      player.roundOrbPickups = 0;
-      player.roundPowerups = 0;
-      player.roundQuests = 0;
-      player.roundControlZonePoints = 0;
-      player.roundHazardDamage = 0;
-      player.roundAbilitiesUsed = 0;
+      player.speedBoostUntil = player.doubleUntil = player.slowedUntil = player.comboUntil = now;
+      player.dashReadyAt = player.shieldUntil = player.shieldReadyAt = player.magnetUntil = player.magnetReadyAt = now;
+      player.roundOrbPickups = player.roundPowerups = player.roundQuests = 0;
+      player.roundControlZonePoints = player.roundHazardDamage = player.roundAbilitiesUsed = 0;
+      player.roundSteals = player.roundCrownPoints = 0;
       player.facingX = 1.0;
       player.facingY = 0.0;
     }
 
-    addEventLocked("round_start", "Round " + std::to_string(room.roundNumber) + " started", roomCode);
+    addEventLocked(roomCode, {.type = "round_start", .text = "Round " + std::to_string(room.roundNumber) + " started", .target = worldFor(room).id(), .value = static_cast<int>(room.roundNumber)});
+  }
+
+  void GameServer::collectOrbLocked(RoomState &room, Player &player, const Orb &orb, std::chrono::steady_clock::time_point now)
+  {
+    player.combo = now < player.comboUntil ? player.combo + 1 : 1;
+    player.comboUntil = now + std::chrono::milliseconds(comboWindowMs_);
+    const int multiplier = (room.frenzy ? 2 : 1) * (now < player.doubleUntil ? 2 : 1);
+    const int points = orb.value * multiplier + std::min(player.combo - 1, comboMaxBonus_);
+    player.score += points;
+    ++player.orbQuestProgress;
+    ++player.roundOrbPickups;
+    ++totalOrbPickups_;
+    if (orb.golden)
+    {
+      room.goldenOrbAt = now + std::chrono::seconds(goldenOrbIntervalSeconds_);
+      addEventLocked(player.roomCode, {.type = "golden_taken", .text = player.name + " took the golden orb +" + std::to_string(points), .actorId = player.id, .actor = player.name, .value = points});
+    }
+    if (player.orbQuestProgress >= orbQuestGoal_)
+    {
+      player.orbQuestProgress = 0;
+      player.score += orbQuestReward_;
+      ++player.roundQuests;
+      ++totalQuestsCompleted_;
+      addEventLocked(player.roomCode, {.type = "quest", .text = player.name + " completed Orb Run +" + std::to_string(orbQuestReward_), .actorId = player.id, .actor = player.name, .value = orbQuestReward_});
+    }
   }
 
   void GameServer::handleOrbPickupsLocked(RoomState &room, const std::string &roomCode)
@@ -458,8 +560,9 @@ namespace arena
       {
         continue;
       }
-      for (auto &orb : room.orbs)
+      for (std::size_t i = 0; i < room.orbs.size(); ++i)
       {
+        Orb &orb = room.orbs[i];
         const double dx = player.x - orb.x;
         const double dy = player.y - orb.y;
         const double distSq = dx * dx + dy * dy;
@@ -471,35 +574,59 @@ namespace arena
           orb.y += (dy / dist) * pull;
         }
 
-        const double pickupDx = player.x - orb.x;
-        const double pickupDy = player.y - orb.y;
-        if (pickupDx * pickupDx + pickupDy * pickupDy <= pickupRadiusSq)
+        if (distanceSq(player.x, player.y, orb.x, orb.y) > pickupRadiusSq)
         {
-          player.score += orb.value;
-          player.orbQuestProgress += 1;
-          ++player.roundOrbPickups;
-          ++totalOrbPickups_;
-          addEventLocked("orb", player.name + " collected +" + std::to_string(orb.value), player.roomCode);
-          if (player.orbQuestProgress >= orbQuestGoal_)
-          {
-            player.orbQuestProgress = 0;
-            player.score += orbQuestReward_;
-            ++player.roundQuests;
-            ++totalQuestsCompleted_;
-            addEventLocked("quest", player.name + " completed Orb Run +" + std::to_string(orbQuestReward_), player.roomCode);
-          }
+          continue;
+        }
+        collectOrbLocked(room, player, orb, now);
+        if (orb.golden)
+        {
+          // Golden orbs are extra; ordinary ones keep the floor stocked.
+          room.orbs.erase(room.orbs.begin() + static_cast<std::ptrdiff_t>(i));
+          --i;
+        }
+        else
+        {
           orb = spawnOrbLocked(room);
         }
       }
     }
   }
 
+  void GameServer::applyPowerupLocked(Player &player, const Powerup &powerup, std::chrono::steady_clock::time_point now)
+  {
+    ++player.roundPowerups;
+    ++totalPowerupsSinceStart_;
+    if (powerup.kind == "double")
+    {
+      player.doubleUntil = now + std::chrono::milliseconds(doublePointsMs_);
+    }
+    else if (powerup.kind == "frost")
+    {
+      for (auto &[_, rival] : players_)
+      {
+        const bool ally = player.team >= 0 && rival.team == player.team;
+        if (&rival == &player || ally || rival.roomCode != player.roomCode || rival.detached() || now < rival.shieldUntil)
+        {
+          continue;
+        }
+        if (distanceSq(player.x, player.y, rival.x, rival.y) <= frostRadius_ * frostRadius_)
+        {
+          rival.slowedUntil = now + std::chrono::milliseconds(frostMs_);
+        }
+      }
+    }
+    else
+    {
+      player.speedBoostUntil = now + std::chrono::milliseconds(static_cast<int>(powerup.durationSeconds * 1000.0));
+    }
+    addEventLocked(player.roomCode, {.type = "powerup", .text = player.name + " grabbed " + powerup.kind, .actorId = player.id, .actor = player.name, .target = powerup.kind});
+  }
+
   void GameServer::handlePowerupPickupsLocked(RoomState &room, const std::string &roomCode)
   {
     const double pickupRadius = World::playerRadius + powerupRadius_;
-    const double pickupRadiusSq = pickupRadius * pickupRadius;
     const auto now = std::chrono::steady_clock::now();
-
     for (auto &[_, player] : players_)
     {
       if (player.roomCode != roomCode || player.detached())
@@ -508,15 +635,9 @@ namespace arena
       }
       for (auto &powerup : room.powerups)
       {
-        const double dx = player.x - powerup.x;
-        const double dy = player.y - powerup.y;
-        if (dx * dx + dy * dy <= pickupRadiusSq)
+        if (distanceSq(player.x, player.y, powerup.x, powerup.y) <= pickupRadius * pickupRadius)
         {
-          player.speedBoostUntil = now + std::chrono::milliseconds(
-                                             static_cast<int>(powerup.durationSeconds * 1000.0));
-          ++player.roundPowerups;
-          ++totalPowerupsSinceStart_;
-          addEventLocked("powerup", player.name + " grabbed speed boost", player.roomCode);
+          applyPowerupLocked(player, powerup, now);
           powerup = spawnPowerupLocked(room);
         }
       }
@@ -525,11 +646,6 @@ namespace arena
 
   void GameServer::handleHazardsLocked(RoomState &room, const std::string &roomCode, double dt)
   {
-    if (room.hazards.empty())
-    {
-      return;
-    }
-
     const auto now = std::chrono::steady_clock::now();
     for (auto &[_, player] : players_)
     {
@@ -538,17 +654,9 @@ namespace arena
         continue;
       }
 
-      bool exposed = false;
-      for (const auto &hazard : room.hazards)
-      {
-        const double radius = hazard.radius + World::playerRadius;
-        if (distanceSq(player.x, player.y, hazard.x, hazard.y) <= radius * radius)
-        {
-          exposed = true;
-          break;
-        }
-      }
-
+      const bool exposed = std::any_of(room.hazards.begin(), room.hazards.end(), [&player](const Hazard &hazard)
+                                       { const double radius = hazard.radius + World::playerRadius;
+                                         return distanceSq(player.x, player.y, hazard.x, hazard.y) <= radius * radius; });
       if (!exposed || now < player.shieldUntil)
       {
         player.hazardCarry = 0.0;
@@ -557,13 +665,8 @@ namespace arena
 
       player.hazardCarry += dt * hazardPenaltyPerSecond_;
       const int wholeDamage = static_cast<int>(player.hazardCarry);
-      if (wholeDamage <= 0)
-      {
-        continue;
-      }
-
-      const int appliedDamage = std::min(player.score, wholeDamage);
       player.hazardCarry -= wholeDamage;
+      const int appliedDamage = std::min(player.score, wholeDamage);
       if (appliedDamage <= 0)
       {
         continue;
@@ -572,56 +675,101 @@ namespace arena
       player.score -= appliedDamage;
       player.roundHazardDamage += appliedDamage;
       totalHazardDamage_ += static_cast<std::uint64_t>(appliedDamage);
-
       if (now - player.lastHazardHit >= std::chrono::milliseconds(hazardEventCooldownMs_))
       {
         player.lastHazardHit = now;
-        addEventLocked("hazard", player.name + " hit a danger zone -" + std::to_string(appliedDamage), player.roomCode);
+        addEventLocked(player.roomCode, {.type = "hazard", .text = player.name + " hit a danger zone -" + std::to_string(appliedDamage), .actorId = player.id, .actor = player.name, .value = appliedDamage});
       }
     }
   }
 
-  void GameServer::handleControlZoneLocked(RoomState &, const std::string &roomCode, double dt)
+  void GameServer::handleControlZoneLocked(RoomState &room, const std::string &roomCode, double dt)
   {
-    const double zoneSq = controlZoneRadius_ * controlZoneRadius_;
-    std::unordered_map<std::string, std::vector<Player *>> occupantsByRoom;
-
+    std::vector<Player *> occupants;
     for (auto &[_, player] : players_)
     {
       if (player.roomCode != roomCode || player.detached())
       {
         continue;
       }
-      const double dx = player.x - controlZoneX_;
-      const double dy = player.y - controlZoneY_;
-      if (dx * dx + dy * dy > zoneSq)
+      if (distanceSq(player.x, player.y, room.zoneX, room.zoneY) > controlZoneRadius_ * controlZoneRadius_)
       {
         player.controlCarry = 0.0;
         continue;
       }
-      occupantsByRoom[player.roomCode].push_back(&player);
+      occupants.push_back(&player);
     }
 
-    for (auto &[_, occupants] : occupantsByRoom)
+    // The zone pays only while uncontested: one player, or one team, inside.
+    const bool contested = std::any_of(occupants.begin(), occupants.end(), [&occupants](const Player *player)
+                                       { return player != occupants.front() && (player->team < 0 || player->team != occupants.front()->team); });
+    if (contested)
     {
-      if (occupants.size() != 1)
+      for (Player *player : occupants)
       {
-        for (Player *player : occupants)
-        {
-          player->controlCarry = 0.0;
-        }
-        continue;
+        player->controlCarry = 0.0;
       }
+      return;
+    }
 
-      Player &holder = *occupants.front();
-      holder.controlCarry += dt * controlPointsPerSecond_;
-      const int wholePoints = static_cast<int>(holder.controlCarry);
+    for (Player *holder : occupants)
+    {
+      holder->controlCarry += dt * controlPointsPerSecond_;
+      const int wholePoints = static_cast<int>(holder->controlCarry);
       if (wholePoints > 0)
       {
-        holder.score += wholePoints;
+        holder->score += wholePoints;
+        holder->roundControlZonePoints += wholePoints;
+        holder->controlCarry -= wholePoints;
         totalControlZonePoints_ += static_cast<std::uint64_t>(wholePoints);
-        holder.roundControlZonePoints += wholePoints;
-        holder.controlCarry -= wholePoints;
+      }
+    }
+  }
+
+  void GameServer::dropCrownLocked(RoomState &room)
+  {
+    if (const auto holder = players_.find(room.crownHolder); holder != players_.end())
+    {
+      room.crownX = holder->second.x;
+      room.crownY = holder->second.y;
+      if (worldFor(room).collides(room.crownX, room.crownY))
+      {
+        // Dropped by a shielded player inside an obstacle: nobody could reach it.
+        room.crownX = controlZoneX_;
+        room.crownY = controlZoneY_;
+      }
+    }
+    room.crownHolder.clear();
+  }
+
+  void GameServer::handleCrownLocked(RoomState &room, const std::string &roomCode, double dt)
+  {
+    if (!room.crownHolder.empty())
+    {
+      const auto holder = players_.find(room.crownHolder);
+      if (holder == players_.end() || holder->second.detached())
+      {
+        dropCrownLocked(room);
+        return;
+      }
+      Player &player = holder->second;
+      player.crownCarry += dt * crownPointsPerSecond_;
+      const int wholePoints = static_cast<int>(player.crownCarry);
+      player.crownCarry -= wholePoints;
+      player.score += wholePoints;
+      player.roundCrownPoints += wholePoints;
+      return;
+    }
+
+    const double reach = World::playerRadius + crownPickupRadius_;
+    for (auto &[id, player] : players_)
+    {
+      if (player.roomCode == roomCode && !player.detached() && distanceSq(player.x, player.y, room.crownX, room.crownY) <= reach * reach)
+      {
+        room.crownHolder = id;
+        player.crownCarry = 0.0;
+        addEventLocked(roomCode, {.type = "crown", .text = player.name + " picked up the crown", .actorId = player.id, .actor = player.name});
+        return;
       }
     }
   }
@@ -631,17 +779,10 @@ namespace arena
     double dx = player.facingX;
     double dy = player.facingY;
     const double len = std::sqrt(dx * dx + dy * dy);
-    if (len <= 0.0)
-    {
-      dx = 1.0;
-      dy = 0.0;
-    }
-    else
-    {
-      dx /= len;
-      dy /= len;
-    }
+    dx = len > 0.0 ? dx / len : 1.0;
+    dy = len > 0.0 ? dy / len : 0.0;
 
+    const World &world = worldFor(roomStateLocked(player.roomCode));
     const bool phasing = now < player.shieldUntil;
     constexpr int steps = 8;
     const double step = dashDistance_ / static_cast<double>(steps);
@@ -649,8 +790,8 @@ namespace arena
     {
       double candidateX = player.x + dx * step;
       double candidateY = player.y + dy * step;
-      world_.clampToBounds(candidateX, candidateY);
-      if (!phasing && world_.collides(candidateX, candidateY))
+      world.clampToBounds(candidateX, candidateY);
+      if (!phasing && world.collides(candidateX, candidateY))
       {
         break;
       }
@@ -663,19 +804,15 @@ namespace arena
   void GameServer::resolveDashBumpsLocked(Player &dasher, std::chrono::steady_clock::time_point now)
   {
     const double bumpRadius = World::playerRadius * 2.0;
-    const double bumpRadiusSq = bumpRadius * bumpRadius;
+    RoomState &room = roomStateLocked(dasher.roomCode);
+    const World &world = worldFor(room);
 
     for (auto &[_, victim] : players_)
     {
-      if (&victim == &dasher || victim.roomCode != dasher.roomCode || victim.detached())
-      {
-        continue;
-      }
-      if (now < victim.bumpProtectedUntil || now < victim.shieldUntil)
-      {
-        continue;
-      }
-      if (distanceSq(dasher.x, dasher.y, victim.x, victim.y) > bumpRadiusSq)
+      if (&victim == &dasher || victim.roomCode != dasher.roomCode || victim.detached() ||
+          (dasher.team >= 0 && victim.team == dasher.team) ||
+          now < victim.bumpProtectedUntil || now < victim.shieldUntil ||
+          distanceSq(dasher.x, dasher.y, victim.x, victim.y) > bumpRadius * bumpRadius)
       {
         continue;
       }
@@ -683,36 +820,44 @@ namespace arena
       victim.bumpProtectedUntil = now + std::chrono::milliseconds(bumpProtectionMs_);
       double knockedX = victim.x + dasher.facingX * bumpKnockback_;
       double knockedY = victim.y + dasher.facingY * bumpKnockback_;
-      world_.clampToBounds(knockedX, knockedY);
-      if (!world_.collides(knockedX, knockedY))
+      world.clampToBounds(knockedX, knockedY);
+      if (!world.collides(knockedX, knockedY))
       {
         victim.x = knockedX;
         victim.y = knockedY;
       }
 
+      const bool tookCrown = room.crownHolder == victim.id;
+      if (tookCrown)
+      {
+        room.crownHolder = dasher.id;
+        dasher.crownCarry = 0.0;
+        addEventLocked(dasher.roomCode, {.type = "crown_steal", .text = dasher.name + " took the crown from " + victim.name, .actorId = dasher.id, .actor = dasher.name, .target = victim.name});
+      }
       const int steal = std::min(victim.score, std::max(bumpMinSteal_, victim.score / 10));
       if (steal > 0)
       {
         victim.score -= steal;
         dasher.score += steal;
+      }
+      if (steal > 0 || tookCrown)
+      {
+        ++dasher.roundSteals;
         ++totalBumpsSinceStart_;
-        addEventLocked("bump", dasher.name + " bumped " + victim.name + " and stole " + std::to_string(steal), dasher.roomCode);
+      }
+      if (steal > 0)
+      {
+        addEventLocked(dasher.roomCode, {.type = "bump", .text = dasher.name + " bumped " + victim.name + " and stole " + std::to_string(steal), .actorId = dasher.id, .actor = dasher.name, .target = victim.name, .value = steal});
       }
     }
   }
 
-  void GameServer::addEventLocked(std::string type, std::string text, std::string roomCode)
+  void GameServer::addEventLocked(const std::string &roomCode, GameEvent event)
   {
     RoomState &room = roomStateLocked(roomCode);
-    const std::string code = roomCode.empty() ? "public" : roomCode;
-    room.eventHistory.push_back({
-        room.nextEventNumber++,
-        code,
-        std::move(type),
-        std::move(text),
-        isoTimestampUtc(),
-    });
-
+    event.id = room.nextEventNumber++;
+    event.timestamp = isoTimestampUtc();
+    room.eventHistory.push_back(std::move(event));
     while (room.eventHistory.size() > 24)
     {
       room.eventHistory.pop_front();
@@ -721,33 +866,27 @@ namespace arena
 
   std::string GameServer::randomColor()
   {
-    static const std::vector<std::string> palette = {
-        "#66ccff", "#ffcc66", "#7af59b", "#ff7aa8", "#c9a7ff",
-        "#f5f06b", "#62e6d8", "#ff9d66", "#a6ff66", "#e6e6e6"};
-    std::uniform_int_distribution<std::size_t> dist(0, palette.size() - 1);
-    return palette[dist(rng_)];
+    std::uniform_int_distribution<std::size_t> dist(0, playerColors.size() - 1);
+    return std::string(playerColors[dist(rng_)]);
   }
 
   GameServer::Orb GameServer::spawnOrbLocked(RoomState &room)
   {
-    static const std::vector<std::string> colors = {
-        "#66ccff", "#ffcc66", "#7af59b", "#ff7aa8", "#f5f06b"};
-
-    std::uniform_real_distribution<double> xdist(40.0, world_.width() - 40.0);
-    std::uniform_real_distribution<double> ydist(40.0, world_.height() - 40.0);
+    const World &world = worldFor(room);
+    std::uniform_real_distribution<double> xdist(40.0, world.width() - 40.0);
+    std::uniform_real_distribution<double> ydist(40.0, world.height() - 40.0);
     std::uniform_int_distribution<int> valueDist(0, 9);
-    std::uniform_int_distribution<std::size_t> colorDist(0, colors.size() - 1);
 
     Orb orb;
     orb.id = "o-" + std::to_string(room.nextOrbNumber++);
     orb.value = valueDist(rng_) == 0 ? 15 : 5;
-    orb.color = orb.value > 5 ? "#f5f06b" : colors[colorDist(rng_)];
+    orb.color = orb.value > 5 ? "#ffffff" : "#dcff3c";
 
     for (int attempt = 0; attempt < 120; ++attempt)
     {
       const double x = xdist(rng_);
       const double y = ydist(rng_);
-      if (!world_.collides(x, y, orbRadius_ + 8.0))
+      if (!world.collides(x, y, orbRadius_ + 8.0))
       {
         orb.x = x;
         orb.y = y;
@@ -755,24 +894,31 @@ namespace arena
       }
     }
 
-    orb.x = world_.width() * 0.5;
-    orb.y = world_.height() * 0.5 - 220.0;
+    orb.x = world.width() * 0.5;
+    orb.y = world.height() * 0.5;
     return orb;
   }
 
   GameServer::Powerup GameServer::spawnPowerupLocked(RoomState &room)
   {
-    std::uniform_real_distribution<double> xdist(60.0, world_.width() - 60.0);
-    std::uniform_real_distribution<double> ydist(60.0, world_.height() - 60.0);
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kinds{{
+        {"speed", "#ffd93b"}, {"double", "#ff6ec7"}, {"frost", "#8fe9ff"}}};
+    const World &world = worldFor(room);
+    std::uniform_real_distribution<double> xdist(60.0, world.width() - 60.0);
+    std::uniform_real_distribution<double> ydist(60.0, world.height() - 60.0);
+    std::uniform_int_distribution<std::size_t> kindDist(0, kinds.size() - 1);
 
     Powerup powerup;
     powerup.id = "u-" + std::to_string(room.nextPowerupNumber++);
+    const auto &[kind, color] = kinds[kindDist(rng_)];
+    powerup.kind = kind;
+    powerup.color = color;
 
     for (int attempt = 0; attempt < 120; ++attempt)
     {
       const double x = xdist(rng_);
       const double y = ydist(rng_);
-      if (!world_.collides(x, y, powerupRadius_ + 8.0))
+      if (!world.collides(x, y, powerupRadius_ + 8.0))
       {
         powerup.x = x;
         powerup.y = y;
@@ -780,52 +926,48 @@ namespace arena
       }
     }
 
-    powerup.x = world_.width() * 0.5 + 260.0;
-    powerup.y = world_.height() * 0.5;
+    powerup.x = world.width() * 0.5;
+    powerup.y = world.height() * 0.5;
     return powerup;
   }
 
   GameServer::Hazard GameServer::spawnHazardLocked(RoomState &room)
   {
-    static const std::vector<std::string> colors = {
-        "#ff5c8a", "#ff7a5c", "#f54768"};
-
-    std::uniform_real_distribution<double> xdist(hazardRadius_ + 60.0, world_.width() - hazardRadius_ - 60.0);
-    std::uniform_real_distribution<double> ydist(hazardRadius_ + 60.0, world_.height() - hazardRadius_ - 60.0);
-    std::uniform_int_distribution<std::size_t> colorDist(0, colors.size() - 1);
+    const World &world = worldFor(room);
+    std::uniform_real_distribution<double> xdist(hazardRadius_ + 60.0, world.width() - hazardRadius_ - 60.0);
+    std::uniform_real_distribution<double> ydist(hazardRadius_ + 60.0, world.height() - hazardRadius_ - 60.0);
 
     Hazard hazard;
     hazard.id = "h-" + std::to_string(room.nextHazardNumber++);
     hazard.radius = hazardRadius_;
     hazard.penaltyPerSecond = hazardPenaltyPerSecond_;
-    hazard.color = colors[colorDist(rng_)];
 
-    for (int attempt = 0; attempt < 160; ++attempt)
+    const auto within = [](double x, double y, double ox, double oy, double limit)
+    { return distanceSq(x, y, ox, oy) < limit * limit; };
+    for (int attempt = 0; attempt < 200; ++attempt)
     {
-      const double x = xdist(rng_);
-      const double y = ydist(rng_);
-      if (world_.collides(x, y, hazard.radius + 12.0))
+      hazard.x = xdist(rng_);
+      hazard.y = ydist(rng_);
+      const double x = hazard.x;
+      const double y = hazard.y;
+      // Later attempts accept orbs nearby but never the zone or an obstacle.
+      const bool strict = attempt < 120;
+      if (world.collides(x, y, hazard.radius + 12.0) ||
+          within(x, y, room.zoneX, room.zoneY, hazard.radius + controlZoneRadius_ + 40.0) ||
+          std::any_of(room.hazards.begin(), room.hazards.end(), [&](const Hazard &other)
+                      { return within(x, y, other.x, other.y, hazard.radius + other.radius + 95.0); }))
       {
         continue;
       }
-
-      const bool overlapsOrb = std::any_of(room.orbs.begin(), room.orbs.end(), [&](const Orb &orb)
-                                           { return distanceSq(x, y, orb.x, orb.y) < (hazard.radius + orbRadius_ + 30.0) * (hazard.radius + orbRadius_ + 30.0); });
-      const bool overlapsPowerup = std::any_of(room.powerups.begin(), room.powerups.end(), [&](const Powerup &powerup)
-                                               { return distanceSq(x, y, powerup.x, powerup.y) < (hazard.radius + powerupRadius_ + 40.0) * (hazard.radius + powerupRadius_ + 40.0); });
-      const bool overlapsControl = distanceSq(x, y, controlZoneX_, controlZoneY_) < (hazard.radius + controlZoneRadius_ + 70.0) * (hazard.radius + controlZoneRadius_ + 70.0);
-      const bool overlapsHazard = std::any_of(room.hazards.begin(), room.hazards.end(), [&](const Hazard &other)
-                                              { return distanceSq(x, y, other.x, other.y) < (hazard.radius + other.radius + 95.0) * (hazard.radius + other.radius + 95.0); });
-      if (!overlapsOrb && !overlapsPowerup && !overlapsControl && !overlapsHazard)
+      if (strict && (std::any_of(room.orbs.begin(), room.orbs.end(), [&](const Orb &orb)
+                                 { return within(x, y, orb.x, orb.y, hazard.radius + orbRadius_ + 20.0); }) ||
+                     std::any_of(room.powerups.begin(), room.powerups.end(), [&](const Powerup &powerup)
+                                 { return within(x, y, powerup.x, powerup.y, hazard.radius + powerupRadius_ + 30.0); })))
       {
-        hazard.x = x;
-        hazard.y = y;
-        return hazard;
+        continue;
       }
+      break;
     }
-
-    hazard.x = world_.width() * 0.5 - 330.0 + static_cast<double>(room.hazards.size()) * 115.0;
-    hazard.y = world_.height() * 0.5 + 260.0;
     return hazard;
   }
 }

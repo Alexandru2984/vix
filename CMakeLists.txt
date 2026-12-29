@@ -51,6 +51,7 @@ endif()
 include(CTest)
 
 set(ARENA_CORE_SOURCES
+  src/GameBots.cpp
   src/GameHistory.cpp
   src/GameReports.cpp
   src/GameServer.cpp

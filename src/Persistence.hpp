@@ -43,6 +43,8 @@ namespace arena
     std::string winnerName;
     int winnerScore{0};
     int durationSeconds{0};
+    std::string mode{"rush"};
+    std::string map{"center"};
     std::vector<MatchParticipantRecord> participants;
   };
 
@@ -73,7 +75,7 @@ namespace arena
     [[nodiscard]] PersistenceStatus status() const;
     [[nodiscard]] bool enabled() const noexcept { return enabled_.load(); }
     void enqueueMatch(MatchRecord record);
-    [[nodiscard]] nlohmann::json leaderboardJson(std::size_t limit = 10, const std::string &roomCode = {}) const;
+    [[nodiscard]] nlohmann::json leaderboardJson(std::size_t limit = 10, const std::string &roomCode = {}, int days = 0) const;
     [[nodiscard]] nlohmann::json matchesJson(std::size_t limit = 20, const std::string &roomCode = {}) const;
 
   private:

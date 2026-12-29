@@ -27,6 +27,10 @@ namespace arena
     bool down{false};
     bool left{false};
     bool right{false};
+    // Sticks and gamepads send a direction vector; keyboards use the flags.
+    bool analog{false};
+    double ax{0.0};
+    double ay{0.0};
     std::uint64_t seq{0};
   };
 
@@ -35,6 +39,9 @@ namespace arena
     std::string id;
     std::string name;
     std::string color;
+    std::string skin{"plain"};
+    // Index into teamNames, or -1 outside team mode.
+    int team{-1};
     std::string roomCode{"public"};
     // Bearer token that lets a reconnecting client reclaim this player
     // while it is detached (disconnected but within the resume grace).
@@ -57,6 +64,11 @@ namespace arena
     int roundControlZonePoints{0};
     int roundHazardDamage{0};
     int roundAbilitiesUsed{0};
+    int roundSteals{0};
+    int roundCrownPoints{0};
+    int combo{0};
+    std::string mapVote;
+    double crownCarry{0.0};
     double controlCarry{0.0};
     double hazardCarry{0.0};
     double x{0.0};
@@ -64,9 +76,11 @@ namespace arena
     PlayerInput input;
     std::weak_ptr<ClientConnection> session;
     std::chrono::steady_clock::time_point lastSeen;
-    std::chrono::steady_clock::time_point lastInput;
     std::chrono::steady_clock::time_point lastHazardHit;
     std::chrono::steady_clock::time_point speedBoostUntil;
+    std::chrono::steady_clock::time_point doubleUntil;
+    std::chrono::steady_clock::time_point slowedUntil;
+    std::chrono::steady_clock::time_point comboUntil;
     std::chrono::steady_clock::time_point dashReadyAt;
     std::chrono::steady_clock::time_point shieldUntil;
     std::chrono::steady_clock::time_point shieldReadyAt;
@@ -78,5 +92,8 @@ namespace arena
     double facingY{0.0};
     double botTargetX{0.0};
     double botTargetY{0.0};
+    double botLastX{0.0};
+    double botLastY{0.0};
+    int botStuckTicks{0};
   };
 }

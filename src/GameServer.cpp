@@ -169,7 +169,7 @@ namespace arena
         }
         else
         {
-          players_.erase(playerIt);
+          erasePlayerLocked(playerIt);
         }
       }
       left = {{"type", "player_left"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", id}, {"room", roomCode}};
@@ -265,6 +265,14 @@ namespace arena
     else if (type == "ability")
     {
       handleAbility(session, message);
+    }
+    else if (type == "emote")
+    {
+      handleEmote(session, message);
+    }
+    else if (type == "vote")
+    {
+      handleVote(session, message);
     }
     else if (type == "resync")
     {
@@ -457,7 +465,7 @@ namespace arena
         return;
       }
       const std::string roomCode = oldest->second.roomCode;
-      players_.erase(oldest);
+      erasePlayerLocked(oldest);
       if (humanCountLocked(roomCode) == 0)
       {
         removeBotsLocked(roomCode);
@@ -481,7 +489,7 @@ namespace arena
     {
       return false;
     }
-    players_.erase(oldest);
+    erasePlayerLocked(oldest);
     return true;
   }
 
@@ -489,7 +497,7 @@ namespace arena
   {
     for (const auto &[code, room] : rooms_)
     {
-      if (code == "public" || (!ownerKey.empty() && room.ownerKey != ownerKey) || spectatorCountLocked(code) > 0)
+      if (officialRoomMode(code) || (!ownerKey.empty() && room.ownerKey != ownerKey) || spectatorCountLocked(code) > 0)
       {
         continue;
       }
@@ -500,8 +508,8 @@ namespace arena
         continue;
       }
       const std::string abandoned = code;
-      std::erase_if(players_, [&abandoned](const auto &entry)
-                    { return entry.second.roomCode == abandoned; });
+      erasePlayersLocked([&abandoned](const Player &player)
+                         { return player.roomCode == abandoned; });
       pruneEmptyRoomLocked(abandoned);
       return true;
     }
@@ -514,7 +522,7 @@ namespace arena
     {
       return "arena full";
     }
-    if (rooms_.contains(roomCode))
+    if (rooms_.contains(roomCode) || officialRoomMode(roomCode))
     {
       return {};
     }
@@ -570,6 +578,14 @@ namespace arena
       resumeToken.clear();
     }
     const bool spectate = jsonBool(message, "spectate");
+    // Cosmetics and mode are picked from closed lists; anything else is ignored.
+    const std::string requestedSkin = stringField("skin");
+    const GameMode requestedMode = modeFromId(stringField("mode")).value_or(GameMode::Rush);
+    std::optional<std::size_t> requestedColor;
+    if (message.contains("color") && message["color"].is_number_unsigned() && message["color"].get<std::uint64_t>() < playerColors.size())
+    {
+      requestedColor = message["color"].get<std::size_t>();
+    }
 
     ClientProtocolState protocolState;
     if (message.contains("protocolVersion") && message["protocolVersion"].is_number_integer())
@@ -584,7 +600,11 @@ namespace arena
         {"protocolVersion", protocolVersion},
         {"serverTimeMs", unixTimeMs()},
         {"features", nlohmann::json::array({std::string(protocolFeatureSnapshotDelta)})},
-        {"world", worldSummary(world_)}};
+        {"maps", nlohmann::json::array()}};
+    for (const World &world : World::maps())
+    {
+      welcome["maps"].push_back(worldSummary(world));
+    }
     std::string error;
     nlohmann::json joined;
     nlohmann::json snapshot;
@@ -655,22 +675,30 @@ namespace arena
           if (!resumed)
           {
             const std::uint64_t n = nextPlayerNumber_++;
-            const auto [x, y] = world_.randomSpawn(rng_);
+            const bool createdRoom = !rooms_.contains(roomCode);
+            RoomState &room = roomStateLocked(roomCode);
+            if (createdRoom && !officialRoomMode(roomCode))
+            {
+              room.mode = requestedMode;
+              room.ownerKey = session->addressKey;
+            }
+            const auto [x, y] = worldFor(room).randomSpawn(rng_);
             Player fresh;
             fresh.id = makePlayerId(n);
             fresh.name = uniqueNameLocked(requestedName, roomCode, n);
-            fresh.color = randomColor();
+            fresh.team = room.mode == GameMode::Teams ? balancedTeamLocked(roomCode, false) : -1;
+            fresh.color = fresh.team >= 0 ? std::string(teamColors[static_cast<std::size_t>(fresh.team)])
+                          : requestedColor ? std::string(playerColors[*requestedColor])
+                                           : randomColor();
+            if (listContains(playerSkins, requestedSkin))
+            {
+              fresh.skin = requestedSkin;
+            }
             fresh.resumeToken = makeResumeToken();
             fresh.roomCode = roomCode;
             fresh.x = x;
             fresh.y = y;
             player = &(players_[fresh.id] = std::move(fresh));
-          }
-          const bool createdRoom = !rooms_.contains(roomCode);
-          RoomState &room = roomStateLocked(roomCode);
-          if (createdRoom)
-          {
-            room.ownerKey = session->addressKey;
           }
           // A spectator can promote itself to a player with a plain join.
           spectators_.erase(session);
@@ -678,12 +706,14 @@ namespace arena
           player->ownerKey = session->addressKey;
           player->disconnectedAt = {};
           player->lastSeen = now;
-          player->lastInput = resumed ? now : now - std::chrono::seconds(1);
           player->input = {};
           sessionToPlayer_[session] = player->id;
           sessionProtocol_[session] = protocolState;
           session->roomCode = roomCode;
-          addEventLocked("join", player->name + (resumed ? " reconnected" : " joined the arena"), roomCode);
+          addEventLocked(roomCode, {.type = resumed ? "rejoin" : "join",
+                                    .text = player->name + (resumed ? " reconnected" : " joined the arena"),
+                                    .actorId = player->id,
+                                    .actor = player->name});
 
           welcome["id"] = player->id;
           welcome["resumeToken"] = player->resumeToken;
@@ -701,6 +731,10 @@ namespace arena
       if (error.empty())
       {
         welcome["room"] = roomCode;
+        const RoomState *room = std::as_const(*this).roomStateLocked(roomCode);
+        const RoomState vacant;
+        welcome["world"] = worldSummary(worldFor(room ? *room : vacant));
+        welcome["mode"] = modeId(room ? room->mode : officialRoomMode(roomCode).value_or(GameMode::Rush));
         snapshot = attachSnapshotLocked(session, roomCode);
         history = chatHistoryLocked(roomCode);
       }
@@ -733,7 +767,10 @@ namespace arena
       if (it != sessionToPlayer_.end())
       {
         const std::string id = it->second;
-        players_.erase(id);
+        if (const auto player = players_.find(id); player != players_.end())
+        {
+          erasePlayerLocked(player);
+        }
         sessionToPlayer_.erase(it);
         left = {{"type", "player_left"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", id}, {"room", roomCode}};
       }
@@ -768,17 +805,22 @@ namespace arena
     }
 
     const auto now = std::chrono::steady_clock::now();
-    if (now - pit->second.lastInput < std::chrono::milliseconds(35))
+    // The per-connection token bucket already bounds the message rate. Dropping
+    // a close second input here would lose key releases and leave players
+    // running into walls.
+    PlayerInput &input = pit->second.input;
+    input.up = jsonBool(message, "up");
+    input.down = jsonBool(message, "down");
+    input.left = jsonBool(message, "left");
+    input.right = jsonBool(message, "right");
+    const auto axis = [&message](const char *key)
     {
-      ++totalRateLimitRejects_;
-      pit->second.lastSeen = now;
-      return;
-    }
-    pit->second.lastInput = now;
-    pit->second.input.up = jsonBool(message, "up");
-    pit->second.input.down = jsonBool(message, "down");
-    pit->second.input.left = jsonBool(message, "left");
-    pit->second.input.right = jsonBool(message, "right");
+      const auto it = message.find(key);
+      return it != message.end() && it->is_number() ? std::clamp(it->get<double>(), -1.0, 1.0) : 0.0;
+    };
+    input.analog = message.contains("ax") || message.contains("ay");
+    input.ax = axis("ax");
+    input.ay = axis("ay");
     if (message.contains("seq") && message["seq"].is_number_unsigned())
     {
       pit->second.input.seq = message["seq"].get<std::uint64_t>();
@@ -921,7 +963,6 @@ namespace arena
         player.dashReadyAt = now + std::chrono::milliseconds(dashCooldownMs_);
         applyDashLocked(player, now);
         ++player.roundAbilitiesUsed;
-        addEventLocked("dash", player.name + " dashed", player.roomCode);
         outgoing = {{"type", "ability"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", player.id}, {"room", player.roomCode}, {"ability", "dash"}, {"timestamp", isoTimestampUtc()}};
         accepted = true;
       }
@@ -935,7 +976,6 @@ namespace arena
         player.shieldUntil = now + std::chrono::milliseconds(shieldDurationMs_);
         player.shieldReadyAt = now + std::chrono::milliseconds(shieldCooldownMs_);
         ++player.roundAbilitiesUsed;
-        addEventLocked("shield", player.name + " phased through obstacles", player.roomCode);
         outgoing = {{"type", "ability"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", player.id}, {"room", player.roomCode}, {"ability", "shield"}, {"timestamp", isoTimestampUtc()}};
         accepted = true;
       }
@@ -949,7 +989,6 @@ namespace arena
         player.magnetUntil = now + std::chrono::milliseconds(magnetDurationMs_);
         player.magnetReadyAt = now + std::chrono::milliseconds(magnetCooldownMs_);
         ++player.roundAbilitiesUsed;
-        addEventLocked("magnet", player.name + " activated magnet", player.roomCode);
         outgoing = {{"type", "ability"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", player.id}, {"room", player.roomCode}, {"ability", "magnet"}, {"timestamp", isoTimestampUtc()}};
         accepted = true;
       }
@@ -963,6 +1002,69 @@ namespace arena
     if (accepted)
     {
       broadcastRoom(outgoing.value("room", "public"), outgoing);
+    }
+  }
+
+  Player *GameServer::sessionPlayerLocked(ClientConnection *session)
+  {
+    const auto id = sessionToPlayer_.find(session);
+    const auto player = id == sessionToPlayer_.end() ? players_.end() : players_.find(id->second);
+    if (player == players_.end())
+    {
+      return nullptr;
+    }
+    player->second.lastSeen = std::chrono::steady_clock::now();
+    return &player->second;
+  }
+
+  void GameServer::handleEmote(ClientConnection *session, const nlohmann::json &message)
+  {
+    const auto emote = message.find("emote");
+    if (emote == message.end() || !emote->is_string() || !listContains(emotes, emote->get_ref<const std::string &>()))
+    {
+      send(session, errorMessage("unknown emote"));
+      return;
+    }
+
+    nlohmann::json outgoing;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      const Player *player = sessionPlayerLocked(session);
+      const auto abuse = sessionAbuse_.find(session);
+      if (player == nullptr || abuse == sessionAbuse_.end())
+      {
+        return;
+      }
+      const auto now = std::chrono::steady_clock::now();
+      if (now - abuse->second.lastEmote < std::chrono::milliseconds(emoteCooldownMs_))
+      {
+        ++totalRateLimitRejects_;
+        return;
+      }
+      abuse->second.lastEmote = now;
+      outgoing = {{"type", "emote"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"room", player->roomCode}, {"id", player->id}, {"emote", *emote}};
+    }
+    broadcastRoom(outgoing.at("room").get<std::string>(), outgoing);
+  }
+
+  void GameServer::handleVote(ClientConnection *session, const nlohmann::json &message)
+  {
+    const auto map = message.find("map");
+    if (map == message.end() || !map->is_string())
+    {
+      send(session, errorMessage("map must be a string"));
+      return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    Player *player = sessionPlayerLocked(session);
+    if (player == nullptr)
+    {
+      return;
+    }
+    const auto &options = roomStateLocked(player->roomCode).voteOptions;
+    if (const auto choice = std::find(options.begin(), options.end(), map->get_ref<const std::string &>()); choice != options.end())
+    {
+      player->mapVote = *choice;
     }
   }
 
@@ -1072,12 +1174,11 @@ namespace arena
     if (room.roundStartedAt == std::chrono::steady_clock::time_point{})
     {
       const auto now = std::chrono::steady_clock::now();
+      room.mode = officialRoomMode(roomCode).value_or(GameMode::Rush);
       room.roundStartedAt = now;
       room.roundId = makeResumeToken();
       room.intermissionUntil = now;
-      ensureOrbsLocked(room);
-      ensurePowerupsLocked(room);
-      ensureHazardsLocked(room);
+      resetRoomObjectsLocked(room, now);
     }
     return room;
   }
@@ -1145,7 +1246,7 @@ namespace arena
         if (now - player.disconnectedAt > std::chrono::seconds(limits_.resumeGraceSeconds))
         {
           affectedRooms.push_back(player.roomCode);
-          it = players_.erase(it);
+          it = erasePlayerLocked(it);
           continue;
         }
         ++it;
@@ -1182,7 +1283,7 @@ namespace arena
         else
         {
           affectedRooms.push_back(roomCode);
-          it = players_.erase(it);
+          it = erasePlayerLocked(it);
         }
       }
       else

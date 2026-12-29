@@ -351,7 +351,8 @@ namespace
     server.onMessage(spectator.connection.get(), watch.dump());
     server.start();
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
-    server.onMessage(player.connection.get(), R"({"type":"ability","ability":"shield"})");
+    CapturedClient friendly;
+    joinRoom(server, friendly, "198.51.100.3", "Friend", "event-room");
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     server.stop();
     const bool delivered = std::any_of(player.messages.begin(), player.messages.end(), [](const nlohmann::json &m)
@@ -394,6 +395,83 @@ namespace
     require(all.at("matches").at(0).at("room").is_null() && all.at("matches").at(0).value("private", false), "private match is marked");
     requireEq(all.at("matches").at(1).value("room", ""), std::string("public"), "public room keeps its code");
     requireEq(server.matchesJson("secret-room").at("matches").size(), std::size_t{1}, "holders of the code can read the room");
+    std::filesystem::remove_all(dir);
+  }
+
+  void everyMapIsPlayable()
+  {
+    require(arena::World::maps().size() >= 2, "voting needs alternatives");
+    for (const arena::World &world : arena::World::maps())
+    {
+      requireEq(arena::World::maps()[arena::World::indexOf(world.id())].id(), world.id(), "map id resolves to itself");
+      require(!world.collides(1000.0, 600.0, 50.0), world.id() + ": crown and first zone need a free centre");
+      for (const auto &o : world.obstacles())
+        require(o.x >= 0 && o.y >= 0 && o.x + o.w <= world.width() && o.y + o.h <= world.height(), world.id() + ": obstacle inside bounds");
+
+      // Flood fill: every free cell must be reachable from the centre.
+      constexpr int cell = 20;
+      const int columns = static_cast<int>(world.width()) / cell;
+      const int rows = static_cast<int>(world.height()) / cell;
+      const auto open = [&](int c, int r)
+      { return !world.collides((c + 0.5) * cell, (r + 0.5) * cell); };
+      std::vector<bool> seen(static_cast<std::size_t>(columns * rows), false);
+      std::vector<std::pair<int, int>> frontier{{columns / 2, rows / 2}};
+      while (!frontier.empty())
+      {
+        const auto [c, r] = frontier.back();
+        frontier.pop_back();
+        if (c < 0 || r < 0 || c >= columns || r >= rows || seen[static_cast<std::size_t>(r * columns + c)] || !open(c, r))
+          continue;
+        seen[static_cast<std::size_t>(r * columns + c)] = true;
+        for (const auto &[dc, dr] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}})
+          frontier.emplace_back(c + dc, r + dr);
+      }
+      for (int r = 0; r < rows; ++r)
+        for (int c = 0; c < columns; ++c)
+          require(!open(c, r) || seen[static_cast<std::size_t>(r * columns + c)], world.id() + ": no enclosed pockets");
+    }
+    requireEq(arena::World::indexOf("nowhere"), arena::World::maps().size(), "unknown maps are reported");
+  }
+
+  void ruleVocabulariesAreClosed()
+  {
+    for (const auto &info : arena::gameModes)
+    {
+      require(arena::modeFromId(info.id) == info.mode && arena::modeId(info.mode) == info.id, "mode ids round-trip");
+      require(arena::officialRoomMode(info.officialRoom) == info.mode, "official rooms have a fixed mode");
+      requireEq(arena::sanitizeRoomCode(std::string(info.officialRoom)), std::string(info.officialRoom), "official codes are canonical");
+    }
+    require(!arena::modeFromId("RUSH") && !arena::officialRoomMode("public-other"), "unknown ids are refused");
+    require(!arena::listContains(arena::emotes, "") && arena::listContains(arena::emotes, "gg"), "emotes are matched exactly");
+    for (const auto name : arena::botNames)
+      requireEq(arena::sanitizeDisplayName(std::string(name)), std::string(name), "bot names are valid display names");
+  }
+
+  void leaderboardPeriodsFilterOldMatches()
+  {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto dir = std::filesystem::temp_directory_path() / ("vix-arena-period-" + std::to_string(stamp));
+    std::filesystem::create_directories(dir);
+    const auto match = [](const std::string &name, int hoursAgo)
+    {
+      return nlohmann::json{{"room", "public"}, {"endedAt", arena::isoTimestampUtc(std::chrono::system_clock::now() - std::chrono::hours(hoursAgo))}, {"participants", nlohmann::json::array({nlohmann::json{{"name", name}, {"score", 10}, {"winner", true}}})}};
+    };
+    {
+      std::ofstream out(dir / "vix-arena-state.json");
+      out << nlohmann::json{{"schemaVersion", 1}, {"leaderboard", nlohmann::json::array({nlohmann::json{{"name", "Veteran"}, {"wins", 9}}})}, {"matches", nlohmann::json::array({match("Today", 1), match("Monday", 72), match("Ancient", 24 * 30)})}}.dump();
+    }
+    arena::GameServer server(dir);
+    const auto names = [&server](int days)
+    {
+      std::string joined;
+      const auto board = server.leaderboardJson("", days);
+      for (const auto &entry : board.at("entries"))
+        joined += entry.value("name", "") + ";";
+      return joined;
+    };
+    requireEq(names(1), std::string("Today;"), "day covers the last 24 hours");
+    requireEq(names(7), std::string("Monday;Today;"), "week covers seven days");
+    requireEq(names(0), std::string("Veteran;"), "all time uses the running totals");
     std::filesystem::remove_all(dir);
   }
 
@@ -989,6 +1067,9 @@ int main()
     run("deltas carry events and spectators resync", deltasCarryEventsAndSpectatorsResync);
     run("idle sockets are closed", idleSocketsAreClosed);
     run("match history hides private room codes", matchHistoryHidesPrivateRoomCodes);
+    run("every map is playable", everyMapIsPlayable);
+    run("rule vocabularies are closed", ruleVocabulariesAreClosed);
+    run("leaderboard periods filter old matches", leaderboardPeriodsFilterOldMatches);
     run("world bounds, collisions, and spawns are stable", worldBoundsCollisionsAndSpawnsAreStable);
     run("protocol serializes player safely", protocolSerializesPlayerSafely);
     run("game server rejects bad payloads", gameServerRejectsBadPayloads);

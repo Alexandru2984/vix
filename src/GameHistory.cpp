@@ -173,7 +173,7 @@ namespace arena
           {"name", player.name},
           {"score", player.score},
           {"bot", player.bot},
-          {"winner", player.id == room.lastWinnerId},
+          {"winner", isWinner(room, player)},
           {"orbPickups", player.roundOrbPickups},
           {"powerups", player.roundPowerups},
           {"quests", player.roundQuests},
@@ -192,7 +192,7 @@ namespace arena
         LeaderboardEntry &entry = leaderboard_[name];
         entry.name = name;
         ++entry.rounds;
-        if (player.id == room.lastWinnerId)
+        if (isWinner(room, player))
         {
           ++entry.wins;
         }
@@ -215,6 +215,8 @@ namespace arena
     matchHistory_.push_front({
         {"round", room.roundNumber},
         {"room", roomCode},
+        {"mode", modeId(room.mode)},
+        {"map", worldFor(room).id()},
         {"endedAt", endedAt},
         {"winner", {
                        {"id", room.lastWinnerId},
@@ -280,7 +282,9 @@ namespace arena
     record.winnerId = room.lastWinnerId;
     record.winnerName = room.lastWinnerName;
     record.winnerScore = room.lastWinnerScore;
-    record.durationSeconds = roundDurationSeconds_;
+    record.durationSeconds = limits_.roundSeconds;
+    record.mode = modeId(room.mode);
+    record.map = worldFor(room).id();
     record.participants.reserve(players_.size());
 
     for (const auto &[_, player] : players_)
@@ -299,7 +303,7 @@ namespace arena
           player.roundQuests,
           player.roundControlZonePoints,
           player.roundAbilitiesUsed,
-          player.id == room.lastWinnerId});
+          isWinner(room, player)});
     }
 
     std::sort(record.participants.begin(), record.participants.end(), [](const MatchParticipantRecord &left, const MatchParticipantRecord &right)
@@ -311,16 +315,16 @@ namespace arena
     return record;
   }
 
-  nlohmann::json GameServer::leaderboardJsonLocked(std::size_t limit, const std::string &roomCode) const
+  nlohmann::json GameServer::leaderboardJsonLocked(std::size_t limit, const std::string &roomCode, const std::string &since) const
   {
     std::unordered_map<std::string, LeaderboardEntry> roomEntries;
     const std::unordered_map<std::string, LeaderboardEntry> *source = &leaderboard_;
-    if (!roomCode.empty())
+    if (!roomCode.empty() || !since.empty())
     {
       for (const auto &match : matchHistory_)
       {
-        const std::string matchRoom = match.value("room", "public");
-        if (matchRoom != roomCode || !match.contains("participants") || !match.at("participants").is_array())
+        // ISO 8601 UTC timestamps order the same way as strings.
+        if ((!roomCode.empty() && match.value("room", "public") != roomCode) || match.value("endedAt", "") < since || !match.contains("participants") || !match.at("participants").is_array())
         {
           continue;
         }

@@ -39,18 +39,20 @@ before="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/read
 runuser -u postgres -- createdb --template=template0 "${scratch_db}"
 for migration in "${ROOT_DIR}/migrations/"*.sql; do
   runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d "${scratch_db}" < "${migration}" >/dev/null
+  name="$(basename "${migration}")"
+  schema_version="$((10#${name%%_*}))"
+  runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d "${scratch_db}" -c \
+    "INSERT INTO schema_migrations(version, name) VALUES (${schema_version}, '${name}');" >/dev/null
 done
-runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d "${scratch_db}" -c \
-  "INSERT INTO schema_migrations(version, name) VALUES (1, '001_initial.sql'), (2, '002_room_code.sql');" >/dev/null
 for _ in {1..100}; do
   if curl -fsS "http://127.0.0.1:${port}/ready" >"${scratch_dir}/ready.json" 2>/dev/null; then break; fi
   sleep 0.1
 done
-python3 - "${scratch_dir}/ready.json" <<'PY'
+python3 - "${scratch_dir}/ready.json" "${schema_version}" <<'PY'
 import json,sys
 s=json.load(open(sys.argv[1]))
 assert s['ready'] and s['persistence']['postgresEnabled']
-assert s['persistence']['postgresSchemaVersion'] == 2
+assert s['persistence']['postgresSchemaVersion'] == int(sys.argv[2])
 assert s['persistence']['postgresLastError'] == ''
 PY
-echo 'postgres_recovery=passed initial_ready=503 recovered_ready=200 schema=2'
+echo "postgres_recovery=passed initial_ready=503 recovered_ready=200 schema=${schema_version}"

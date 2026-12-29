@@ -47,8 +47,10 @@ namespace arena
         {"orbs", orbsJsonLocked(roomRef)},
         {"powerups", powerupsJsonLocked(roomRef)},
         {"hazards", hazardsJsonLocked(roomRef)},
-        {"controlZone", controlZoneJson()},
-        {"round", roundJsonLocked(roomRef)},
+        {"controlZone", controlZoneJson(roomRef)},
+        {"crown", crownJsonLocked(roomRef)},
+        {"round", roundJsonLocked(roomRef, roomCode)},
+        {"results", roomRef.results},
         {"events", eventsJsonLocked(roomRef)},
         {"serverTimeMs", unixTimeMs()},
         {"serverTime", isoTimestampUtc()}};
@@ -79,13 +81,14 @@ namespace arena
       delta[removedKey] = std::move(removed);
     }
 
-    if (current.value("controlZone", nlohmann::json::object()) != previous.value("controlZone", nlohmann::json::object()))
+    // Sent only when changed; null means the object no longer exists.
+    for (const char *key : {"controlZone", "crown", "round", "results"})
     {
-      delta["controlZone"] = current.at("controlZone");
-    }
-    if (current.value("round", nlohmann::json::object()) != previous.value("round", nlohmann::json::object()))
-    {
-      delta["round"] = current.at("round");
+      const auto before = previous.find(key);
+      if (const auto &value = current.at(key); before == previous.end() || *before != value)
+      {
+        delta[key] = value;
+      }
     }
 
     return delta;
@@ -98,10 +101,14 @@ namespace arena
     {
       orbs.push_back({
           {"id", orb.id},
-          {"x", orb.x},
-          {"y", orb.y},
+          {"x", roundCoordinate(orb.x)},
+          {"y", roundCoordinate(orb.y)},
           {"value", orb.value},
           {"color", orb.color}});
+      if (orb.golden)
+      {
+        orbs.back()["golden"] = true;
+      }
     }
     return orbs;
   }
@@ -114,8 +121,8 @@ namespace arena
       powerups.push_back({
           {"id", powerup.id},
           {"kind", powerup.kind},
-          {"x", powerup.x},
-          {"y", powerup.y},
+          {"x", roundCoordinate(powerup.x)},
+          {"y", roundCoordinate(powerup.y)},
           {"durationSeconds", powerup.durationSeconds},
           {"color", powerup.color}});
     }
@@ -129,8 +136,8 @@ namespace arena
     {
       hazards.push_back({
           {"id", hazard.id},
-          {"x", hazard.x},
-          {"y", hazard.y},
+          {"x", roundCoordinate(hazard.x)},
+          {"y", roundCoordinate(hazard.y)},
           {"radius", hazard.radius},
           {"penaltyPerSecond", hazard.penaltyPerSecond},
           {"color", hazard.color}});
@@ -138,16 +145,33 @@ namespace arena
     return hazards;
   }
 
-  nlohmann::json GameServer::controlZoneJson() const
+  nlohmann::json GameServer::controlZoneJson(const RoomState &room) const
   {
+    if (room.mode == GameMode::Crown)
+    {
+      return nullptr;
+    }
     return {
-        {"x", controlZoneX_},
-        {"y", controlZoneY_},
+        {"x", roundCoordinate(room.zoneX)},
+        {"y", roundCoordinate(room.zoneY)},
         {"radius", controlZoneRadius_},
         {"pointsPerSecond", controlPointsPerSecond_}};
   }
 
-  nlohmann::json GameServer::roundJsonLocked(const RoomState &room) const
+  nlohmann::json GameServer::crownJsonLocked(const RoomState &room) const
+  {
+    if (room.mode != GameMode::Crown)
+    {
+      return nullptr;
+    }
+    if (!room.crownHolder.empty())
+    {
+      return {{"holder", room.crownHolder}};
+    }
+    return {{"holder", nullptr}, {"x", roundCoordinate(room.crownX)}, {"y", roundCoordinate(room.crownY)}};
+  }
+
+  nlohmann::json GameServer::roundJsonLocked(const RoomState &room, const std::string &roomCode) const
   {
     const auto now = std::chrono::steady_clock::now();
     int secondsRemaining = 0;
@@ -162,21 +186,46 @@ namespace arena
     else
     {
       const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - room.roundStartedAt).count();
-      secondsRemaining = static_cast<int>(std::max<std::int64_t>(0, roundDurationSeconds_ - elapsed));
+      secondsRemaining = static_cast<int>(std::max<std::int64_t>(0, limits_.roundSeconds - elapsed));
     }
 
-    return {
+    nlohmann::json round = {
         {"id", room.roundId},
         {"number", room.roundNumber},
+        {"mode", modeId(room.mode)},
+        {"map", worldFor(room).id()},
         {"phase", phase},
         {"secondsRemaining", secondsRemaining},
-        {"durationSeconds", roundDurationSeconds_},
-        {"intermissionSeconds", intermissionSeconds_},
+        {"durationSeconds", limits_.roundSeconds},
+        {"intermissionSeconds", limits_.intermissionSeconds},
         {"lastWinner", {
                            {"id", room.lastWinnerId},
                            {"name", room.lastWinnerName},
                            {"score", room.lastWinnerScore},
                        }}};
+    if (room.lastWinnerTeam >= 0)
+    {
+      round["lastWinner"]["team"] = room.lastWinnerTeam;
+    }
+    if (room.frenzy && !room.intermission)
+    {
+      round["frenzy"] = true;
+    }
+    if (room.mode == GameMode::Teams)
+    {
+      round["teams"] = teamScoresLocked(room, roomCode);
+    }
+    if (room.intermission)
+    {
+      nlohmann::json votes = nlohmann::json::object();
+      for (const std::string &option : room.voteOptions)
+      {
+        votes[option] = std::count_if(players_.begin(), players_.end(), [&](const auto &entry)
+                                      { return entry.second.roomCode == roomCode && entry.second.mapVote == option; });
+      }
+      round["votes"] = std::move(votes);
+    }
+    return round;
   }
 
   nlohmann::json GameServer::eventsJsonLocked(const RoomState &room) const
@@ -186,10 +235,26 @@ namespace arena
     {
       events.push_back({
           {"id", event.id},
-          {"room", event.roomCode},
           {"type", event.type},
           {"text", event.text},
           {"timestamp", event.timestamp}});
+      nlohmann::json &json = events.back();
+      if (!event.actor.empty())
+      {
+        json["actor"] = event.actor;
+      }
+      if (!event.actorId.empty())
+      {
+        json["actorId"] = event.actorId;
+      }
+      if (!event.target.empty())
+      {
+        json["target"] = event.target;
+      }
+      if (event.value != 0)
+      {
+        json["value"] = event.value;
+      }
     }
     return events;
   }

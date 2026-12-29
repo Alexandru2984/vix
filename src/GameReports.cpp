@@ -79,12 +79,13 @@ namespace arena
         {"players", players},
         {"humans", humans},
         {"bots", bots},
-        {"world", worldSummary(world_)},
+        {"world", worldSummary(worldFor(roomRef))},
         {"orbs", orbsJsonLocked(roomRef)},
         {"powerups", powerupsJsonLocked(roomRef)},
         {"hazards", hazardsJsonLocked(roomRef)},
-        {"controlZone", controlZoneJson()},
-        {"round", roundJsonLocked(roomRef)},
+        {"controlZone", controlZoneJson(roomRef)},
+        {"crown", crownJsonLocked(roomRef)},
+        {"round", roundJsonLocked(roomRef, roomCodeNormalized)},
         {"events", eventsJsonLocked(roomRef)}};
   }
 
@@ -191,6 +192,7 @@ namespace arena
       int bots{0};
     };
 
+    nlohmann::json officialRooms = nlohmann::json::array();
     std::unordered_map<std::string, RoomCounts> rooms;
     for (const auto &[_, player] : players_)
     {
@@ -210,6 +212,23 @@ namespace arena
       }
     }
 
+    // Official rooms are always offered, even while nobody is inside.
+    for (const auto &info : gameModes)
+    {
+      const std::string code(info.officialRoom);
+      const RoomCounts counts = rooms.contains(code) ? rooms.at(code) : RoomCounts{};
+      const RoomState *state = roomStateLocked(code);
+      officialRooms.push_back({
+          {"code", code},
+          {"mode", info.id},
+          {"map", worldFor(state ? *state : RoomState{}).id()},
+          {"listed", true},
+          {"players", counts.players},
+          {"humans", counts.humans},
+          {"bots", counts.bots},
+      });
+    }
+
     RoomCounts privateCounts;
     std::size_t privateRooms = 0;
     nlohmann::json result = {
@@ -218,19 +237,12 @@ namespace arena
         {"activeRooms", rooms.size()},
         {"listedRooms", 0},
         {"hiddenRooms", 0},
-        {"rooms", nlohmann::json::array()},
+        {"rooms", std::move(officialRooms)},
     };
     for (const auto &[code, room] : rooms)
     {
-      if (code == "public")
+      if (officialRoomMode(code))
       {
-        result["rooms"].push_back({
-            {"code", "public"},
-            {"listed", true},
-            {"players", room.players},
-            {"humans", room.humans},
-            {"bots", room.bots},
-        });
         continue;
       }
 
@@ -285,15 +297,15 @@ namespace arena
     return value;
   }
 
-  nlohmann::json GameServer::leaderboardJson(const std::string &roomCode) const
+  nlohmann::json GameServer::leaderboardJson(const std::string &roomCode, int days) const
   {
     const std::string room = roomCode.empty() ? "" : sanitizeRoomCode(roomCode);
     if (persistence_ && persistence_->enabled())
     {
       try
       {
-        return cachedQuery("leaderboard:" + room, [&]
-                           { return persistence_->leaderboardJson(10, room); });
+        return cachedQuery("leaderboard:" + std::to_string(days) + ':' + room, [&]
+                           { return persistence_->leaderboardJson(10, room, days); });
       }
       catch (const std::exception &e)
       {
@@ -302,7 +314,7 @@ namespace arena
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
-    return leaderboardJsonLocked(10, room);
+    return leaderboardJsonLocked(10, room, days > 0 ? isoTimestampUtc(std::chrono::system_clock::now() - std::chrono::hours(24 * days)) : "");
   }
 
   nlohmann::json GameServer::matchesJson(const std::string &roomCode) const
@@ -332,7 +344,7 @@ namespace arena
       // name a room may see it; the global history must not hand codes out.
       for (auto &match : result.at("matches"))
       {
-        const bool listed = match.value("room", "public") == "public";
+        const bool listed = officialRoomMode(match.value("room", "public")).has_value();
         match["private"] = !listed;
         if (!listed)
         {

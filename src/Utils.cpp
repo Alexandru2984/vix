@@ -9,9 +9,9 @@
 
 namespace arena
 {
-  std::string isoTimestampUtc()
+  std::string isoTimestampUtc(std::chrono::system_clock::time_point time)
   {
-    const std::time_t now = std::time(nullptr);
+    const std::time_t now = std::chrono::system_clock::to_time_t(time);
     std::tm tm{};
     gmtime_r(&now, &tm);
 
