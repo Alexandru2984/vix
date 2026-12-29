@@ -47,7 +47,7 @@ test("playing with friends creates an invitation that others can open", async ({
   await page.goto("/");
   await page.locator(".mode.teams").click();
   await page.locator("#friendsBtn").click();
-  await expect(page).toHaveURL(/\?room=[a-z2-9]{4}-[a-z0-9]{4}$/);
+  await expect(page).toHaveURL(/\?room=[a-hjkmnp-z02-9]{4}-[a-hjkmnp-z02-9]{4}$/);
   await expect(page.locator("#toast")).toHaveClass(/shown/);
   await expect.poll(() => host.round.mode).toBe("teams");
 
