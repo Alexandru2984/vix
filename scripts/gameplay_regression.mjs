@@ -96,8 +96,8 @@ async function cosmeticsEmotesAndAnalog() {
   assert.equal(b.log.filter((m) => m.type === "emote").length, 1, "emotes have a cooldown");
 
   // Half a stick is half speed. Measured along the clearest direction.
-  const { me, map } = a;
   const clear = (dx, dy) => {
+    const { me, map } = a;
     for (let d = 0; d < 260; d += 10) {
       const x = me.x + dx * d;
       const y = me.y + dy * d;
@@ -106,21 +106,22 @@ async function cosmeticsEmotesAndAnalog() {
     }
     return 260;
   };
-  const [dx, dy] = [[1, 0], [-1, 0], [0, 1], [0, -1]].sort((p, q) => clear(...q) - clear(...p))[0];
   const travel = async (scale) => {
+    const [dx, dy] = [[1, 0], [-1, 0], [0, 1], [0, -1]].sort((p, q) => clear(...q) - clear(...p))[0];
     a.send({ type: "input", ax: dx * scale, ay: dy * scale });
     await delay(150);
     const from = { ...a.me, t: a.state.serverTimeMs };
     await delay(600);
     const to = { ...a.me, t: a.state.serverTimeMs };
     assert(to.t > from.t, "snapshots keep arriving");
-    // A speed power-up on the way counts for what it is.
-    const boost = from.boostMs || to.boostMs ? a.welcome.rules.boostMultiplier : 1;
-    const speed = Math.hypot(to.x - from.x, to.y - from.y) / ((to.t - from.t) / 1000) / boost;
     a.send({ type: "input", ax: 0, ay: 0 });
-    return speed;
+    // A power-up on the way, or a bot's frost, changes the speed: measure again.
+    if ([from, to].some((at) => at.boostMs || at.slowMs)) return null;
+    return Math.hypot(to.x - from.x, to.y - from.y) / ((to.t - from.t) / 1000);
   };
-  const half = await travel(0.5);
+  let half = null;
+  for (let attempt = 0; half === null && attempt < 20; attempt++) half = await travel(0.5);
+  assert(half !== null, "no measurement without effects");
   assert(half > 70 && half < 165, `half stick should move at about 117 units/s, got ${half.toFixed(0)}`);
   a.send({ type: "input", ax: 1e308, ay: -1e308 });
   await delay(200);
@@ -133,6 +134,10 @@ async function rushRoundsAndVoting() {
   assert.equal(a.welcome.maps.length, 4);
   assert(a.state.controlZone && a.state.crown === null, "rush has a zone and no crown");
   a.chaseOrbs();
+  // Only people who did something are recorded, and an orb is not guaranteed:
+  // this client walks straight ahead and can get held up behind an obstacle.
+  a.send({ type: "ability", ability: "dash" });
+  await a.until(() => a.log.some((m) => m.type === "ability" && m.id === a.id), "own dash");
   await a.until(() => a.state.round.phase === "intermission", "round end", 20_000);
   assert(a.sawEvent("frenzy") && a.sawEvent("round_end"), "round events are delivered");
   const { results, round } = a.state;
