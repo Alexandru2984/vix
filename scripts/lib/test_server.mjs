@@ -25,6 +25,8 @@ export async function startServer(overrides = {}) {
       BENCHMARK_SOURCE_IPS: "", ...overrides },
     stdio: ["ignore", "ignore", "pipe"]
   });
+  // An uncaught error skips stop(); the server must not outlive the test.
+  process.once("exit", () => child.kill("SIGKILL"));
   let errors = "";
   let spawnError;
   child.stderr.on("data", (chunk) => { errors = (errors + chunk).slice(-16384); });
