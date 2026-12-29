@@ -72,6 +72,7 @@ test("the first daily round counts, can be passed on and is followed by practice
   const guest = new Wire(friend);
   await friend.goto(link);
   await expect(friend.locator("#inviteText")).toContainText(`${name} scored`);
+  await expect(friend.locator("#inviteCode")).toContainText("Your first round counts");
   await expect(friend.locator("#modePicker")).toBeHidden();
   await expectAccessible(friend, "#playPanel");
   await friend.locator("#playBtn").click();

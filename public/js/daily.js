@@ -2,9 +2,8 @@
 import { $, el, setText } from "./dom.js";
 import { modeNames } from "./hud.js";
 import { formatNumber, ordinal, t } from "./i18n.js";
-import { local, readJson } from "./storage.js";
+import { dailyResult, saveDailyResult } from "./player.js";
 
-const ownKey = "vix.daily";
 const refreshMs = 60_000;
 
 export class Daily {
@@ -17,21 +16,19 @@ export class Daily {
 
   // The own attempt of the day on display. `id` and `score` may be missing.
   get own() {
-    const own = readJson(local, ownKey);
-    return own && own.day === this.today?.day ? own : null;
+    const own = dailyResult();
+    return own.day && own.day === this.today?.day ? own : null;
   }
 
   finished(result) {
-    const own = readJson(local, ownKey);
-    if (own?.day === result.day && result.score === undefined) return;
-    local.setItem(ownKey, JSON.stringify(result));
+    saveDailyResult(result);
     this.render();
   }
 
   async load() {
-    const { day, id } = readJson(local, ownKey) || {};
+    const { id } = dailyResult();
     try {
-      const response = await fetch(`/api/daily${day && id ? `?score=${encodeURIComponent(id)}` : ""}`);
+      const response = await fetch(`/api/daily${id ? `?score=${encodeURIComponent(id)}` : ""}`);
       this.today = response.ok ? await response.json() : null;
     } catch {
       this.today = null;
@@ -55,7 +52,7 @@ export class Daily {
     setText($("dailyEmpty"), t(today ? "Nobody has finished today’s challenge yet. The first place is free." : "The board is not available right now."));
 
     const you = today?.you ? t("You: {rank} of {total} with {n} points", { rank: ordinal(today.you.rank), total: formatNumber(today.players), n: formatNumber(today.you.score) })
-      : own?.score !== undefined && own ? t("Your score today: {n}", { n: formatNumber(own.score) }) : "";
+      : own?.score !== undefined ? t("Your score today: {n}", { n: formatNumber(own.score) }) : "";
     $("dailyYou").hidden = !you;
     setText($("dailyYou"), you);
     $("dailyYesterday").hidden = !today?.yesterday;

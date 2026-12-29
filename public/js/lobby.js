@@ -1,7 +1,7 @@
 import { $, el, setText, toast } from "./dom.js";
 import { eventSummaries, modeNames } from "./hud.js";
 import { formatNumber, lang, t } from "./i18n.js";
-import { changeCode, formatCode, isReserved, parseCode, playerCode, reserveName } from "./player.js";
+import { changeCode, dailyResult, formatCode, isReserved, parseCode, playerCode, reserveName } from "./player.js";
 import { achievements, skinLevels } from "./progress.js";
 import { local, session } from "./storage.js";
 import { colors, puckSprite, skins } from "./theme.js";
@@ -129,7 +129,9 @@ export class Lobby {
       return;
     }
     setText($("inviteText"), t("{name} scored {n} points here. Same court, same bots: your turn.", { name: details.name, n: formatNumber(details.score) }));
-    setText($("inviteCode"), `${t(modeNames[details.mode])} · ${t(details.mapName)}`);
+    // The link of a daily result opens the challenge of that day.
+    const counts = details.today && dailyResult().day !== details.day;
+    setText($("inviteCode"), [t(modeNames[details.mode]), t(details.mapName), counts && t("Your first round counts")].filter(Boolean).join(" · "));
   }
 
   remember() {
