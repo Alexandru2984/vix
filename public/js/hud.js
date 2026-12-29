@@ -155,8 +155,9 @@ export class Hud {
       if (button.dataset.share !== share) {
         button.dataset.share = share;
         button.style.setProperty("--cool", share);
-        button.classList.toggle("ready", left === 0);
       }
+      // Not part of the check above: the last few milliseconds round to zero too.
+      button.classList.toggle("ready", left === 0);
       button.classList.toggle("active", Boolean(me?.abilities[`${name}Ms`]));
     }
     if (round.phase === "intermission") this.updateVote(match);

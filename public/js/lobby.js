@@ -32,6 +32,8 @@ export class Lobby {
     this.invite = null;
     const savedColor = Number(local.getItem("vix.color") ?? NaN);
     this.color = Number.isInteger(savedColor) && savedColor >= 0 && savedColor < colors.length ? savedColor : Math.floor(Math.random() * (colors.length - 2));
+    // Kept from the first visit, so that nobody has to pick it to keep it.
+    local.setItem("vix.color", this.color);
     const savedSkin = local.getItem("vix.skin");
     this.skin = progress.skinUnlocked(savedSkin) ? savedSkin : "plain";
 

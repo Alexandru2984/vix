@@ -73,6 +73,10 @@ test("an invitation can be declined", async ({ page }) => {
 
 test("the look is chosen once and used in the match", async ({ page }) => {
   await page.goto("/");
+  const given = () => page.locator("#colorPicker input:checked").getAttribute("value");
+  const first = await given();
+  await page.reload();
+  expect(await given()).toBe(first);
   await page.locator("#lookBtn").click();
   await page.locator('#colorPicker input[value="4"]').check({ force: true });
   await page.locator('#skinPicker input[value="ring"]').check({ force: true });
