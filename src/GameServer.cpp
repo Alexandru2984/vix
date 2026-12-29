@@ -620,8 +620,6 @@ namespace arena
     }
     std::string error;
     nlohmann::json joined;
-    nlohmann::json snapshot;
-    std::vector<nlohmann::json> history;
 
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -748,8 +746,14 @@ namespace arena
         const RoomState vacant;
         welcome["world"] = worldSummary(worldFor(room ? *room : vacant));
         welcome["mode"] = modeId(room ? room->mode : officialRoomMode(roomCode).value_or(GameMode::Rush));
-        snapshot = attachSnapshotLocked(session, roomCode);
-        history = chatHistoryLocked(roomCode);
+        // Queued under the lock, which does not block: otherwise the simulation
+        // could send a delta before the snapshot that it is based on.
+        send(session, welcome);
+        if (const auto history = chatHistoryLocked(roomCode); !history.empty())
+        {
+          send(session, {{"type", "chat_history"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"messages", history}});
+        }
+        send(session, attachSnapshotLocked(session, roomCode));
       }
     }
 
@@ -758,12 +762,6 @@ namespace arena
       send(session, errorMessage(error));
       return;
     }
-    send(session, welcome);
-    if (!history.empty())
-    {
-      send(session, {{"type", "chat_history"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"messages", history}});
-    }
-    send(session, snapshot);
     if (!joined.empty())
     {
       broadcastRoom(roomCode, joined);
@@ -1083,24 +1081,21 @@ namespace arena
 
   void GameServer::handleResync(ClientConnection *session)
   {
-    nlohmann::json snapshot;
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Only attached clients (players and spectators alike) have a baseline.
+    if (!sessionProtocol_.contains(session))
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      // Only attached clients (players and spectators alike) have a baseline.
-      if (!sessionProtocol_.contains(session))
-      {
-        return;
-      }
-      if (const auto sit = sessionToPlayer_.find(session); sit != sessionToPlayer_.end())
-      {
-        if (const auto pit = players_.find(sit->second); pit != players_.end())
-        {
-          pit->second.lastSeen = std::chrono::steady_clock::now();
-        }
-      }
-      snapshot = attachSnapshotLocked(session, session->roomCode);
+      return;
     }
-    send(session, snapshot);
+    if (const auto sit = sessionToPlayer_.find(session); sit != sessionToPlayer_.end())
+    {
+      if (const auto pit = players_.find(sit->second); pit != players_.end())
+      {
+        pit->second.lastSeen = std::chrono::steady_clock::now();
+      }
+    }
+    // Queued under the lock for the same reason as in handleJoin.
+    send(session, attachSnapshotLocked(session, session->roomCode));
   }
 
   void GameServer::tickLoop()

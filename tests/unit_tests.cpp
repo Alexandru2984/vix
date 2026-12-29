@@ -898,6 +898,44 @@ namespace
     require(fresh->value("id", "") != playerId, "bogus resume must not steal an attached player");
   }
 
+  void joinDeliversTheFirstSnapshotBeforeAnyDelta()
+  {
+    arena::GameServer server;
+    CapturedClient client;
+    const auto deliver = client.connection->send;
+    client.connection->send = [deliver](const std::string &payload)
+    {
+      deliver(payload);
+      // Leave the simulation several ticks to overtake the rest of the join.
+      if (payload.find(R"("type":"welcome")") != std::string::npos)
+      {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      }
+    };
+    server.start();
+    require(server.onOpen(client.connection), "client should open");
+    server.onMessage(client.connection.get(), R"({"type":"join","name":"Racer","protocolVersion":2,"supports":["snapshot_delta"]})");
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    server.stop();
+
+    std::uint64_t applied = 0;
+    std::size_t deltas = 0;
+    for (const nlohmann::json &message : client.messages)
+    {
+      const std::string type = message.value("type", "");
+      if (type == "snapshot_delta")
+      {
+        requireEq(message.at("baseSnapshotId").get<std::uint64_t>(), applied, "a delta must follow the state the client has");
+        ++deltas;
+      }
+      if (type == "snapshot" || type == "snapshot_delta")
+      {
+        applied = message.at("snapshotId").get<std::uint64_t>();
+      }
+    }
+    require(deltas > 0, "the running simulation should send deltas");
+  }
+
   void gameServerResendsFullSnapshotOnResync()
   {
     arena::GameServer server;
@@ -1071,6 +1109,7 @@ int main()
     run("names are visible and unique per room", namesAreVisibleAndUniquePerRoom);
     run("rejoining does not reset cooldowns", rejoiningDoesNotResetCooldowns);
     run("deltas carry events and spectators resync", deltasCarryEventsAndSpectatorsResync);
+    run("join delivers the first snapshot before any delta", joinDeliversTheFirstSnapshotBeforeAnyDelta);
     run("idle sockets are closed", idleSocketsAreClosed);
     run("match history hides private room codes", matchHistoryHidesPrivateRoomCodes);
     run("every map is playable", everyMapIsPlayable);

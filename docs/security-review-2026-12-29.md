@@ -23,8 +23,9 @@ Every item was reproduced against the previous build and retested on the fixed o
 | Low | Compression state used about 139 KiB of memory per connection. | Smaller windows; about 53 KiB measured. |
 | Low | Idle tabs added a database row every round. | Only rounds that somebody played are stored, and only for the people who played. |
 
-Two functional defects were found on the way: clients using deltas never received
-events, and spectators could not recover from a lost delta. Both are fixed.
+Three functional defects were found on the way and fixed: clients using deltas
+never received events, spectators could not recover from a lost delta, and a delta
+could overtake the first snapshot of a join, which cost an extra resync.
 
 The text checks in `scripts/security_audit.sh` accepted missing files as clean.
 They now fail, and cover inline handlers, inline styles and dynamic HTML or code
