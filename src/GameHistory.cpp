@@ -104,6 +104,24 @@ namespace arena
           }
         }
       }
+
+      // With a database configured, names and scores live only there.
+      if (!persistence_ && state.contains("names") && state.at("names").is_array())
+      {
+        for (const auto &item : state.at("names"))
+        {
+          names_.restore({jsonString(item, "name"), jsonString(item, "owner")});
+        }
+      }
+      if (!persistence_ && state.contains("scores") && state.at("scores").is_array())
+      {
+        for (const auto &item : state.at("scores"))
+        {
+          scores_.add({jsonString(item, "id"), jsonString(item, "seed"), jsonString(item, "mode"), jsonString(item, "map"),
+                       sanitizeDisplayName(jsonString(item, "name")), std::max(0, jsonInt(item, "score")), jsonString(item, "day"),
+                       jsonString(item, "owner"), jsonString(item, "createdAt")});
+        }
+      }
     }
     catch (const std::exception &e)
     {
@@ -117,12 +135,26 @@ namespace arena
     {
       return {};
     }
-    const nlohmann::json state = {
+    nlohmann::json state = {
         {"schemaVersion", 1},
         {"service", "vix-arena"},
         {"updatedAt", isoTimestampUtc()},
         {"leaderboard", leaderboardJsonLocked(maxPersistentLeaderboardEntries_).at("entries")},
         {"matches", matchesJsonLocked(matchHistoryLimit_).at("matches")}};
+    if (!persistence_)
+    {
+      state["names"] = nlohmann::json::array();
+      for (const NameClaim &claim : names_.all())
+      {
+        state["names"].push_back({{"name", claim.name}, {"owner", claim.owner}});
+      }
+      state["scores"] = nlohmann::json::array();
+      for (const ScoreRecord &record : scores_.newest(maxPersistentRecords_))
+      {
+        state["scores"].push_back({{"id", record.id}, {"seed", record.seed}, {"mode", record.mode}, {"map", record.map}, {"name", record.name},
+                                   {"score", record.score}, {"day", record.day}, {"owner", record.owner}, {"createdAt", record.createdAt}});
+      }
+    }
     return state.dump(2) + '\n';
   }
 
@@ -238,7 +270,7 @@ namespace arena
 
     if (persistence_ && persistence_->enabled())
     {
-      persistence_->enqueueMatch(dbRecord);
+      persistence_->enqueue(dbRecord);
     }
   }
 

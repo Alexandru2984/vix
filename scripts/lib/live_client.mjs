@@ -24,7 +24,10 @@ export class LiveClient {
   }
   send(message) { this.ws.send(JSON.stringify(message)); }
   receive(message) {
-    if (message.type === "snapshot") this.state = message;
+    if (message.type === "snapshot") {
+      this.first ??= structuredClone(message);
+      this.state = message;
+    }
     else if (message.type === "snapshot_delta") {
       this.state.serverTimeMs = message.serverTimeMs;
       assert.equal(message.baseSnapshotId, this.state.snapshotId, "deltas must chain without gaps");

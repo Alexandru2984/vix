@@ -39,6 +39,8 @@ namespace arena
           std::move(migrationsDir),
           matchHistoryLimit_,
           limits_.runDatabaseMigrations);
+      recordsReady_ = false;
+      mergeStoredRecordsLocked();
     }
     if (!dataDir_.empty())
     {
@@ -273,6 +275,18 @@ namespace arena
     else if (type == "vote")
     {
       handleVote(session, message);
+    }
+    else if (type == "share")
+    {
+      handleShare(session);
+    }
+    else if (type == "replay")
+    {
+      handleReplay(session);
+    }
+    else if (type == "reserve_name")
+    {
+      handleReserveName(session, message);
     }
     else if (type == "resync")
     {
@@ -528,9 +542,11 @@ namespace arena
     }
     if (!ownerKey.empty() && !benchmarkSourceLocked(ownerKey))
     {
-      const auto owned = static_cast<std::size_t>(std::count_if(rooms_.begin(), rooms_.end(), [&ownerKey](const auto &entry)
-                                                               { return entry.second.ownerKey == ownerKey; }));
-      if (owned >= limits_.maxRoomsPerIp && !evictAbandonedRoomLocked(ownerKey))
+      // Runs are counted apart: many players may share one mobile address.
+      const bool run = isRunRoom(roomCode);
+      const auto owned = static_cast<std::size_t>(std::count_if(rooms_.begin(), rooms_.end(), [&](const auto &entry)
+                                                               { return entry.second.ownerKey == ownerKey && isRunRoom(entry.first) == run; }));
+      if (owned >= (run ? maxRunsPerIp_ : limits_.maxRoomsPerIp) && !evictAbandonedRoomLocked(ownerKey))
       {
         return "too many rooms from your network";
       }
@@ -548,7 +564,7 @@ namespace arena
                        { return entry.second.roomCode == roomCode && equalsIgnoreAsciiCase(entry.second.name, name); });
   }
 
-  std::string GameServer::uniqueNameLocked(const std::string &requested, const std::string &roomCode, std::uint64_t number) const
+  std::string GameServer::uniqueNameLocked(const std::string &requested, const std::string &roomCode, std::uint64_t number, const std::string &owner) const
   {
     std::string base = sanitizeDisplayName(requested);
     if (base.empty() || isReservedDisplayName(base))
@@ -556,7 +572,7 @@ namespace arena
       base = makeGuestName(number);
     }
     std::string name = base;
-    for (int suffix = 2; nameTakenLocked(name, roomCode); ++suffix)
+    for (int suffix = 2; nameTakenLocked(name, roomCode) || !names_.usableBy(name, owner); ++suffix)
     {
       const std::string tail = " " + std::to_string(suffix);
       name = sanitizeDisplayName(truncateUtf8(base, maxNameLength - tail.size())) + tail;
@@ -579,6 +595,8 @@ namespace arena
       resumeToken.clear();
     }
     const bool spectate = jsonBool(message, "spectate");
+    const std::string challenge = stringField("challenge");
+    const std::string owner = ownerFromCode(stringField("key")).value_or("");
     // Cosmetics and mode are picked from closed lists; anything else is ignored.
     const std::string requestedSkin = stringField("skin");
     const GameMode requestedMode = modeFromId(stringField("mode")).value_or(GameMode::Rush);
@@ -662,7 +680,7 @@ namespace arena
         {
           for (auto &[_, candidate] : players_)
           {
-            if (!candidate.bot && candidate.detached() && candidate.roomCode == roomCode && candidate.resumeToken == resumeToken)
+            if (!candidate.bot && candidate.detached() && (candidate.roomCode == roomCode || isRunRoom(candidate.roomCode)) && candidate.resumeToken == resumeToken)
             {
               player = &candidate;
               break;
@@ -671,17 +689,31 @@ namespace arena
         }
 
         const bool resumed = player != nullptr;
-        if (!resumed)
+        std::optional<RunState> run;
+        if (resumed)
         {
-          if (!consumeJoinTokenLocked(abuseIt->second))
+          roomCode = player->roomCode;
+        }
+        else if (!consumeJoinTokenLocked(abuseIt->second))
+        {
+          ++totalRateLimitRejects_;
+          error = "joining too fast";
+        }
+        else if (!names_.usableBy(requestedName, owner))
+        {
+          error = "name reserved";
+        }
+        else if (!challenge.empty() && !(run = findRunLocked(challenge)))
+        {
+          error = "challenge not found";
+        }
+        else
+        {
+          if (run)
           {
-            ++totalRateLimitRejects_;
-            error = "joining too fast";
+            roomCode = makeRunRoomCode();
           }
-          else
-          {
-            error = roomAdmissionErrorLocked(roomCode, session->addressKey);
-          }
+          error = roomAdmissionErrorLocked(roomCode, session->addressKey);
         }
 
         if (error.empty())
@@ -696,6 +728,12 @@ namespace arena
               room.mode = requestedMode;
               room.ownerKey = session->addressKey;
             }
+            if (run)
+            {
+              room.run = std::move(run);
+              beginRunRoundLocked(room, owner);
+              resetRoomObjectsLocked(room, now);
+            }
             // People come first: a bot gives its name up and returns with another.
             const std::string wanted = sanitizeDisplayName(requestedName);
             erasePlayersLocked([&](const Player &other)
@@ -703,7 +741,8 @@ namespace arena
             const auto [x, y] = worldFor(room).randomSpawn(room.rng);
             Player fresh;
             fresh.id = makePlayerId(n);
-            fresh.name = uniqueNameLocked(requestedName, roomCode, n);
+            fresh.name = uniqueNameLocked(requestedName, roomCode, n, owner);
+            fresh.owner = owner;
             fresh.team = room.mode == GameMode::Teams ? balancedTeamLocked(roomCode, false) : -1;
             fresh.color = fresh.team >= 0 ? std::string(teamColors[static_cast<std::size_t>(fresh.team)])
                           : requestedColor ? std::string(playerColors[*requestedColor])
@@ -1128,6 +1167,7 @@ namespace arena
       {
         std::lock_guard<std::mutex> lock(mutex_);
         ++currentTick_;
+        mergeStoredRecordsLocked();
         step(std::min(elapsed.count(), 0.2));
         cleanupStaleLocked(leftEvents);
         closeIdleSessionsLocked(now);

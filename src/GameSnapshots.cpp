@@ -212,6 +212,11 @@ namespace arena
     {
       round["frenzy"] = true;
     }
+    if (room.run)
+    {
+      round["intermissionSeconds"] = limits_.intermissionSeconds * runIntermissionFactor_;
+      round["run"] = runJsonLocked(*room.run);
+    }
     if (room.event)
     {
       round["event"] = eventId(*room.event);

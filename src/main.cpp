@@ -869,6 +869,15 @@ namespace
           res = makeResponse(req_, http::status::ok, game_.leaderboardJson(roomFilter, days).dump(), "application/json; charset=utf-8");
         }
       }
+      else if (target == "/api/daily")
+      {
+        res = makeResponse(req_, http::status::ok, game_.dailyJson(queryParam(query, "score")).dump(), "application/json; charset=utf-8");
+      }
+      else if (target == "/api/challenge")
+      {
+        const auto challenge = game_.challengeJson(queryParam(query, "id"));
+        res = makeResponse(req_, challenge ? http::status::ok : http::status::not_found, challenge ? challenge->dump() : R"({"error":"challenge not found"})", "application/json; charset=utf-8");
+      }
       else if (target == "/api/matches")
       {
         res = makeResponse(req_, http::status::ok, game_.matchesJson(roomFilter).dump(), "application/json; charset=utf-8");

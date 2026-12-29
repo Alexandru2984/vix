@@ -121,7 +121,8 @@ namespace arena
 
   void GameServer::adaptBotsLocked(RoomState &room, const std::string &roomCode, std::chrono::steady_clock::time_point now)
   {
-    if (now < room.botLevelCheckAt)
+    // On a shared court everybody meets the same bots.
+    if (now < room.botLevelCheckAt || room.run)
     {
       return;
     }

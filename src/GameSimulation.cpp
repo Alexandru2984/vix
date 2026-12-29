@@ -186,7 +186,7 @@ namespace arena
 
   void GameServer::resetRoomObjectsLocked(RoomState &room, std::chrono::steady_clock::time_point now)
   {
-    room.event = currentEvent();
+    room.event = room.run ? std::nullopt : currentEvent();
     room.zoneX = controlZoneX_;
     room.zoneY = controlZoneY_;
     room.zoneMovesAt = now + std::chrono::seconds(zoneMoveSeconds_);
@@ -304,6 +304,11 @@ namespace arena
   {
     if (const auto room = rooms_.find(it->second.roomCode); room != rooms_.end())
     {
+      if (room->second.run && !it->second.bot)
+      {
+        // Leaving ends the attempt with the points made so far.
+        finishRunLocked(room->second, it->second);
+      }
       if (room->second.crownHolder == it->first)
       {
         dropCrownLocked(room->second);
@@ -424,9 +429,16 @@ namespace arena
     }
 
     room.intermission = true;
-    room.intermissionUntil = now + std::chrono::seconds(limits_.intermissionSeconds);
+    room.intermissionUntil = now + std::chrono::seconds(limits_.intermissionSeconds * (room.run ? runIntermissionFactor_ : 1));
     room.results = resultsJsonLocked(room, roomCode);
     room.voteOptions.clear();
+    ++room.totalRoundsCompleted;
+    ++totalRoundsCompleted_;
+    if (room.run)
+    {
+      finishRunRoundLocked(room, roomCode);
+      return;
+    }
     for (const World &world : World::maps())
     {
       if (world.id() != worldFor(room).id())
@@ -441,8 +453,6 @@ namespace arena
         player.mapVote.clear();
       }
     }
-    ++room.totalRoundsCompleted;
-    ++totalRoundsCompleted_;
     recordRoundLocked(room, roomCode);
     stateDirty_ = !stateFile_.empty();
     addEventLocked(roomCode, {.type = "round_end",
@@ -513,6 +523,15 @@ namespace arena
 
   void GameServer::startNextRoundLocked(RoomState &room, std::chrono::steady_clock::time_point now, const std::string &roomCode)
   {
+    if (room.run)
+    {
+      const auto human = std::find_if(players_.begin(), players_.end(), [&roomCode](const auto &entry)
+                                      { return !entry.second.bot && entry.second.roomCode == roomCode; });
+      beginRunRoundLocked(room, human == players_.end() ? "" : human->second.owner);
+      // The same bots return in the same places once the person has theirs.
+      removeBotsLocked(roomCode);
+    }
+
     std::unordered_map<std::string, int> votes;
     for (const auto &[_, player] : players_)
     {
@@ -555,6 +574,7 @@ namespace arena
       player.score = 0;
       player.orbQuestProgress = 0;
       player.combo = 0;
+      player.sharedScore.clear();
       player.mapVote.clear();
       player.controlCarry = player.hazardCarry = player.crownCarry = 0.0;
       player.input = {};

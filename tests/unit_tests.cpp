@@ -26,83 +26,12 @@
 #include "Utils.hpp"
 #include "Validation.hpp"
 #include "World.hpp"
+#include "support.hpp"
+
+using namespace arena::testing;
 
 namespace
 {
-  struct TestFailure : std::runtime_error
-  {
-    using std::runtime_error::runtime_error;
-  };
-
-  int testsRun = 0;
-
-  void require(bool condition, std::string_view message)
-  {
-    if (!condition)
-    {
-      throw TestFailure(std::string(message));
-    }
-  }
-
-  template <typename L, typename R>
-  void requireEq(const L &left, const R &right, std::string_view message)
-  {
-    if (!(left == right))
-    {
-      throw TestFailure(std::string(message));
-    }
-  }
-
-  void run(std::string_view name, void (*fn)())
-  {
-    ++testsRun;
-    try
-    {
-      fn();
-      std::cout << "ok - " << name << '\n';
-    }
-    catch (const std::exception &e)
-    {
-      std::cerr << "not ok - " << name << ": " << e.what() << '\n';
-      throw;
-    }
-  }
-
-  struct CapturedClient
-  {
-    std::shared_ptr<arena::ClientConnection> connection{std::make_shared<arena::ClientConnection>()};
-    // The simulation thread delivers here too; a deque keeps earlier messages in place.
-    mutable std::mutex mutex;
-    std::deque<nlohmann::json> messages;
-    std::atomic<bool> closed{false};
-
-    CapturedClient()
-    {
-      connection->send = [this](const std::string &payload)
-      {
-        const std::lock_guard lock(mutex);
-        messages.push_back(nlohmann::json::parse(payload));
-      };
-      connection->close = [this](const std::string &)
-      {
-        closed = true;
-      };
-    }
-
-    [[nodiscard]] bool sawType(const std::string &type) const
-    {
-      return firstType(type) != nullptr;
-    }
-
-    [[nodiscard]] const nlohmann::json *firstType(const std::string &type) const
-    {
-      const std::lock_guard lock(mutex);
-      const auto it = std::find_if(messages.begin(), messages.end(), [&](const nlohmann::json &message)
-                                   { return message.value("type", "") == type; });
-      return it == messages.end() ? nullptr : &*it;
-    }
-  };
-
   void validationCleansAndCapsText()
   {
     requireEq(arena::sanitizeDisplayName("  Alice\t\nBob  "), std::string("Alice Bob"), "display name whitespace should collapse");
@@ -1123,7 +1052,7 @@ namespace
     std::filesystem::create_directories(oversizedDir);
     {
       std::ofstream out(oversizedDir / "vix-arena-state.json", std::ios::binary);
-      out << std::string(2 * 1024 * 1024, ' ');
+      out << std::string(5 * 1024 * 1024, ' ');
     }
 
     arena::GameServer oversizedServer(oversizedDir);
@@ -1192,6 +1121,7 @@ int main()
     run("game server broadcasts shutdown", gameServerBroadcastsShutdown);
     run("game server loads persistent leaderboard", gameServerLoadsPersistentLeaderboard);
     run("game server bounds persistent state", gameServerBoundsPersistentState);
+    runChallengeTests();
   }
   catch (const std::exception &)
   {

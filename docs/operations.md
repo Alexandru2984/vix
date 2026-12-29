@@ -76,6 +76,22 @@ Saturday and Sunday, UTC, and rotates between `ice`, `gold` and `turbo` every
 week; `off` disables it and an event name forces that event. A change takes
 effect after a restart.
 
+## Reserved names and challenges
+
+Migration `004_names_scores.sql` adds the tables `vix_names` and `vix_scores`. It
+only creates new objects, so the previous release keeps working with the migrated
+schema and a rollback of the binary needs no database change.
+
+Both tables are read once when the server starts and written through afterwards.
+If the database does not answer at start, players can join, but names are not
+protected, reservations are refused and daily attempts do not count until the
+connection is back. Without `DATABASE_URL` the same records live in the state
+file under `DATA_DIR`.
+
+The runtime role cannot delete rows. To release a reserved name, run
+`DELETE FROM vix_names WHERE name = '...'` with the migration role and restart the
+service. Player codes cannot be recovered: only their digests are stored.
+
 ## Caching
 
 Pages link to scripts and styles under `/v/VERSION/`, where `VERSION` is a hash

@@ -51,6 +51,10 @@ namespace arena
     // Budget identity of the client holding this slot, kept while detached so
     // disconnected players still count against whoever created them.
     std::string ownerKey;
+    // Digest of the player code sent with the join, or empty.
+    std::string owner;
+    // Id under which this round's score can be challenged, once there is one.
+    std::string sharedScore;
     std::chrono::steady_clock::time_point disconnectedAt{};
     bool bot{false};
 

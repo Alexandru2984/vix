@@ -18,6 +18,8 @@ Clients must ignore unknown fields and unknown message types. Fields are only ad
 | `mode` | `rush`, `crown` or `teams`. Only the player who opens a private room decides it. |
 | `color`, `skin` | Index into the ten player colours and one of `plain ring split stripes star bolt fox target`. Colours already taken in the room are replaced; teams use the team colour. |
 | `spectate` | `true` to watch without playing. |
+| `key` | Player code, see [Player codes](#player-codes). Optional. |
+| `challenge` | `daily` or the id of a shared score. Opens a run instead of a room, see [Runs](#runs). |
 | `resume` | Token from an earlier `welcome`, see below. |
 | `supports` | `["snapshot_delta"]` enables deltas. |
 
@@ -33,7 +35,7 @@ The answer is `welcome`:
           "iceGrip":2.4,"turboDashCooldownMs":1300}}
 ```
 
-`rules` holds what a client needs to predict its own movement. On ice (`round.event` is `ice`) the velocity approaches the wanted one by the share `1 - exp(-iceGrip * dt)`, players carry `vx` and `vy`, and walls stop them. During `turbo` the dash cooldown is `turboDashCooldownMs`. A refused join is answered with `error`: `arena full`, `too many active rooms`, `too many rooms from your network`, `too many spectators` or `joining too fast`.
+`rules` holds what a client needs to predict its own movement. On ice (`round.event` is `ice`) the velocity approaches the wanted one by the share `1 - exp(-iceGrip * dt)`, players carry `vx` and `vy`, and walls stop them. During `turbo` the dash cooldown is `turboDashCooldownMs`. A refused join is answered with `error`: `arena full`, `too many active rooms`, `too many rooms from your network`, `too many spectators`, `joining too fast`, `name reserved` or `challenge not found`.
 
 ### Resuming
 
@@ -42,6 +44,24 @@ When a connection drops, the player disappears from the court but keeps the plac
 ### Spectators
 
 A spectator's `welcome` carries `"spectator":true` and no `id` or `resumeToken`. Spectators receive everything players do; their input, abilities, emotes, votes and chat are ignored. An ordinary `join` on the same connection turns a spectator into a player.
+
+### Player codes
+
+A client may identify its player with a random code: twenty characters of Crockford's base 32 (`0-9 A-Z` without `I L O U`), a hundred bits. Dashes, spaces and case are ignored. The server keeps only the SHA-256 digest of a code, and only for reserved names and results of the daily challenge.
+
+```json
+{"type":"reserve_name","name":"Ana","key":"7KQ2M-9XPDT-VHC4N-R8WB3"}
+```
+
+This works before joining as well. The answer is `{"type":"name_reserved","name":"Ana"}` or one of the errors `name reserved` (by somebody else), `name cannot be reserved`, `too many reserved names` and `reservations unavailable`. From then on a join with this name needs the code. Names that differ only in case, spaces, punctuation or look-alike letters count as the same. A code holds at most three names.
+
+### Runs
+
+A run is a room for one person and three bots on a court that is the same for everybody: map, mode, balls, power-ups, hazards, bots and starting places follow from a seed. Bots play on the middle level and weekend rules do not apply. Nobody can enter or watch a run.
+
+`"challenge":"daily"` opens the challenge of the current day (UTC). The first round of a player code counts for the day's board, all others are practice; leaving early ends the attempt with the points made so far. `"challenge":"<id>"` opens the court of a shared score.
+
+`round.run` describes the run: `official` tells whether this round counts, `day` is set for daily challenges, and `target` holds `name` and `score` of the result to beat. `results.run` adds `id`, `rank` and `players` after an official round.
 
 ## Client messages
 
@@ -53,6 +73,8 @@ A spectator's `welcome` carries `"spectator":true` and no `id` or `resumeToken`.
 {"type":"chat","message":"salut"}
 {"type":"ping","t":1710000000000}
 {"type":"resync"}
+{"type":"share"}
+{"type":"replay"}
 {"type":"leave"}
 ```
 
@@ -61,6 +83,8 @@ A spectator's `welcome` carries `"spectator":true` and no `id` or `resumeToken`.
 - `emote`: `hi`, `gg`, `nice`, `oops`, `help` or `catch`; one per second.
 - `vote`: a map from `round.votes`, during the intermission. The last vote counts.
 - `chat`: at most 220 bytes, one per 800 ms, with a shared budget per address.
+- `share`: during the intermission, publishes the own result under an id that others can challenge. Answered with `{"type":"shared","id":"brphn6wabg"}`; the link is `/?challenge=<id>` and works for 30 days.
+- `replay`: ends the intermission of a run at once.
 - `leave`: frees the place at once and is answered with `left`. The connection stays open for another `join`.
 
 Connections that never join are closed after `UNJOINED_TIMEOUT_SECONDS`, and repeated invalid messages close the connection.
@@ -119,5 +143,7 @@ If `baseSnapshotId` is not the last state the client applied, the client discard
 {"type":"error","message":"chat rate limit"}
 {"type":"server_shutdown","message":"Server is restarting - reconnecting shortly"}
 ```
+
+Two HTTP endpoints belong to runs: `GET /api/daily` returns today's challenge with its board (add `score=<id>` for the place of one result), and `GET /api/challenge?id=<id>` returns the score behind a link or `404`.
 
 After `server_shutdown` the connection closes. Clients reconnect with their normal backoff.
