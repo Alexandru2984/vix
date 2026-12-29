@@ -194,6 +194,7 @@ namespace arena
         {"number", room.roundNumber},
         {"mode", modeId(room.mode)},
         {"map", worldFor(room).id()},
+        {"botLevel", room.botLevel},
         {"phase", phase},
         {"secondsRemaining", secondsRemaining},
         {"durationSeconds", limits_.roundSeconds},

@@ -83,12 +83,12 @@ The first state is always a full `snapshot`:
  "events":[{"id":1,"type":"join","actorId":"p-1","actor":"Ana","text":"Ana joined the arena","timestamp":"2026-12-29T09:27:19Z"}]}
 ```
 
-- Players: `team` (0 or 1) in Teams, `combo` while one is running, and the remaining milliseconds of effects in `boostMs`, `doubleMs`, `slowMs` and `abilities`. Fields for effects that are not running are left out.
+- Players: `team` (0 or 1) in Teams, `combo` while one is running, and the remaining milliseconds of effects in `boostMs`, `doubleMs`, `slowMs` and `abilities`. Fields for effects that are not running are left out. Bots carry their `style`: `collector`, `thief`, `guardian` or `hunter`.
 - `powerups[].kind`: `speed`, `double` or `frost`. The golden star is an orb with `"golden":true`.
 - `controlZone` is `null` in Crown; `crown` is `null` in the other modes and otherwise `{"holder":"p-1"}` or, while it lies on the court, `{"holder":null,"x":1000,"y":600}`.
-- `round.id` is unique and stable across reconnects. `round.frenzy` marks the double-points finish, `round.teams` holds both team scores, `round.votes` the vote count per map during the intermission.
+- `round.id` is unique and stable across reconnects. `round.botLevel` (0 to 2) is the strength of the bots, which follows the best human in the room. `round.frenzy` marks the double-points finish, `round.teams` holds both team scores, `round.votes` the vote count per map during the intermission.
 - `results` is set during the intermission: `standings` with one row per player (`score`, `orbs`, `steals`, `zone`, `crown`, `winner`) and `awards` with the keys `collector`, `thief`, `crown` and `zone`.
-- `events[].type`: `join`, `rejoin`, `bump`, `crown`, `crown_steal`, `golden`, `golden_taken`, `zone_move`, `frenzy`, `quest`, `powerup`, `hazard`, `round_start`, `round_end`. `actor`, `actorId`, `target` and `value` let clients build their own text; `text` is an English fallback.
+- `events[].type`: `join`, `rejoin`, `bump`, `crown`, `crown_steal`, `golden`, `golden_taken`, `zone_move`, `frenzy`, `quest`, `powerup`, `hazard`, `bots_up`, `bots_down`, `round_start`, `round_end`. `actor`, `actorId`, `target` and `value` let clients build their own text; `text` is an English fallback.
 
 ### Deltas
 

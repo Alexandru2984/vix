@@ -55,6 +55,10 @@ namespace arena
     addTimer(json, "boostMs", player.speedBoostUntil);
     addTimer(json, "doubleMs", player.doubleUntil);
     addTimer(json, "slowMs", player.slowedUntil);
+    if (player.bot)
+    {
+      json["style"] = styleInfo(player.botStyle).id;
+    }
     if (player.team >= 0)
     {
       json["team"] = player.team;

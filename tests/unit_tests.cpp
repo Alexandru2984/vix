@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -451,6 +452,41 @@ namespace
     require(!arena::listContains(arena::emotes, "") && arena::listContains(arena::emotes, "gg"), "emotes are matched exactly");
     for (const auto name : arena::botNames)
       requireEq(arena::sanitizeDisplayName(std::string(name)), std::string(name), "bot names are valid display names");
+  }
+
+  void botsCoverEveryStyleAndAdapt()
+  {
+    requireEq(arena::adaptedBotLevel(1, 200, 100), 2, "a dominant player meets harder bots");
+    requireEq(arena::adaptedBotLevel(1, 100, 200), 0, "a struggling player meets easier bots");
+    requireEq(arena::adaptedBotLevel(1, 120, 100), 1, "a close match changes nothing");
+    requireEq(arena::adaptedBotLevel(2, 900, 0), 2, "the hardest level is the last");
+    requireEq(arena::adaptedBotLevel(0, 0, 900), 0, "the easiest level is the first");
+    for (const auto &style : arena::botStyles)
+    {
+      require(style.orbs + style.powerups + style.zone + style.rivals <= 100, "decision shares fit in a hundred");
+    }
+
+    for (const std::string mode : {"rush", "crown"})
+    {
+      arena::GameServer server;
+      CapturedClient client;
+      require(server.onOpen(client.connection), "bot client opens");
+      server.onMessage(client.connection.get(), nlohmann::json{{"type", "join"}, {"name", "Mango"}, {"room", "bots-" + mode}, {"mode", mode}}.dump());
+      std::set<std::string> styles;
+      std::set<std::string> names;
+      require(client.sawType("snapshot"), "the first snapshot arrives with the join");
+      for (const auto &player : client.firstType("snapshot")->at("players"))
+      {
+        names.insert(player.at("name").get<std::string>());
+        requireEq(player.contains("style"), player.at("bot").get<bool>(), "only bots have a style");
+        if (player.at("bot").get<bool>())
+          styles.insert(player.at("style").get<std::string>());
+      }
+      requireEq(names.size(), std::size_t{4}, "three bots with different names keep one person company");
+      require(names.contains("Mango"), "a person keeps the name even when bots like it");
+      requireEq(styles, std::set<std::string>{"collector", "thief", mode == "crown" ? "hunter" : "guardian"}, "one bot of each style");
+      server.onClose(client.connection.get());
+    }
   }
 
   void leaderboardPeriodsFilterOldMatches()
@@ -1114,6 +1150,7 @@ int main()
     run("match history hides private room codes", matchHistoryHidesPrivateRoomCodes);
     run("every map is playable", everyMapIsPlayable);
     run("rule vocabularies are closed", ruleVocabulariesAreClosed);
+    run("bots cover every style and adapt", botsCoverEveryStyleAndAdapt);
     run("leaderboard periods filter old matches", leaderboardPeriodsFilterOldMatches);
     run("world bounds, collisions, and spawns are stable", worldBoundsCollisionsAndSpawnsAreStable);
     run("protocol serializes player safely", protocolSerializesPlayerSafely);

@@ -32,6 +32,7 @@ namespace arena
       if (!room.intermission)
       {
         updateRoomFeaturesLocked(room, roomCode, now);
+        adaptBotsLocked(room, roomCode, now);
       }
     }
 
@@ -153,6 +154,7 @@ namespace arena
     room.zoneY = controlZoneY_;
     room.zoneMovesAt = now + std::chrono::seconds(zoneMoveSeconds_);
     room.goldenOrbAt = now + std::chrono::seconds(goldenOrbIntervalSeconds_);
+    room.botLevelCheckAt = now + std::chrono::seconds(botLevelCheckSeconds_);
     room.frenzy = false;
     room.crownHolder.clear();
     room.crownX = controlZoneX_;
@@ -194,8 +196,8 @@ namespace arena
       std::uniform_real_distribution<double> ydist(controlZoneRadius_ + 40.0, world.height() - controlZoneRadius_ - 40.0);
       for (int attempt = 0; attempt < 80; ++attempt)
       {
-        const double x = xdist(rng_);
-        const double y = ydist(rng_);
+        const double x = xdist(room.rng);
+        const double y = ydist(room.rng);
         const bool near = distanceSq(x, y, room.zoneX, room.zoneY) < 420.0 * 420.0;
         const double clearance = controlZoneRadius_ + hazardRadius_ + 20.0;
         const bool dangerous = std::any_of(room.hazards.begin(), room.hazards.end(), [&](const Hazard &hazard)
@@ -486,7 +488,7 @@ namespace arena
     if (!favourites.empty())
     {
       std::uniform_int_distribution<std::size_t> pick(0, favourites.size() - 1);
-      room.map = World::indexOf(favourites[pick(rng_)]) % World::maps().size();
+      room.map = World::indexOf(favourites[pick(room.rng)]) % World::maps().size();
     }
 
     room.intermission = false;
@@ -503,7 +505,7 @@ namespace arena
       {
         continue;
       }
-      const auto [x, y] = worldFor(room).randomSpawn(rng_);
+      const auto [x, y] = worldFor(room).randomSpawn(room.rng);
       player.x = x;
       player.y = y;
       player.score = 0;
@@ -866,10 +868,10 @@ namespace arena
     }
   }
 
-  std::string GameServer::randomColor()
+  std::string GameServer::randomColor(std::mt19937 &rng)
   {
     std::uniform_int_distribution<std::size_t> dist(0, playerColors.size() - 1);
-    return std::string(playerColors[dist(rng_)]);
+    return std::string(playerColors[dist(rng)]);
   }
 
   GameServer::Orb GameServer::spawnOrbLocked(RoomState &room)
@@ -881,13 +883,13 @@ namespace arena
 
     Orb orb;
     orb.id = "o-" + std::to_string(room.nextOrbNumber++);
-    orb.value = valueDist(rng_) == 0 ? 15 : 5;
+    orb.value = valueDist(room.rng) == 0 ? 15 : 5;
     orb.color = orb.value > 5 ? "#ffffff" : "#dcff3c";
 
     for (int attempt = 0; attempt < 120; ++attempt)
     {
-      const double x = xdist(rng_);
-      const double y = ydist(rng_);
+      const double x = xdist(room.rng);
+      const double y = ydist(room.rng);
       if (!world.collides(x, y, orbRadius_ + 8.0))
       {
         orb.x = x;
@@ -918,15 +920,15 @@ namespace arena
 
     Powerup powerup;
     powerup.id = "u-" + std::to_string(room.nextPowerupNumber++);
-    const Kind &kind = kinds[kindDist(rng_)];
+    const Kind &kind = kinds[kindDist(room.rng)];
     powerup.kind = kind.id;
     powerup.color = kind.color;
     powerup.durationSeconds = kind.seconds;
 
     for (int attempt = 0; attempt < 120; ++attempt)
     {
-      const double x = xdist(rng_);
-      const double y = ydist(rng_);
+      const double x = xdist(room.rng);
+      const double y = ydist(room.rng);
       if (!world.collides(x, y, powerupRadius_ + 8.0))
       {
         powerup.x = x;
@@ -955,8 +957,8 @@ namespace arena
     { return distanceSq(x, y, ox, oy) < limit * limit; };
     for (int attempt = 0; attempt < 200; ++attempt)
     {
-      hazard.x = xdist(rng_);
-      hazard.y = ydist(rng_);
+      hazard.x = xdist(room.rng);
+      hazard.y = ydist(room.rng);
       const double x = hazard.x;
       const double y = hazard.y;
       // Later attempts accept orbs nearby but never the zone or an obstacle.

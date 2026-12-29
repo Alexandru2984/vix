@@ -6,6 +6,8 @@
 #include <memory>
 #include <string>
 
+#include "GameRules.hpp"
+
 namespace arena
 {
   struct ClientConnection : public std::enable_shared_from_this<ClientConnection>
@@ -102,5 +104,8 @@ namespace arena
     double botLastX{0.0};
     double botLastY{0.0};
     int botStuckTicks{0};
+    BotStyle botStyle{BotStyle::Collector};
+    // Set while the bot stays in the zone instead of re-planning on arrival.
+    bool botHolding{false};
   };
 }

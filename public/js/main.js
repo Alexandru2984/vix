@@ -222,6 +222,8 @@ function handleEvent(event) {
         hud.announce(t({ double: "Double points", speed: "Speed", frost: "Rivals frozen" }[target] || target));
       }
       break;
+    case "bots_up": hud.note(t("The bots play harder now")); break;
+    case "bots_down": hud.note(t("The bots ease off")); break;
     case "hazard": if (mine) { play("hazard"); renderer.bump(4); renderer.float(match.predicted.x, match.predicted.y - 44, `−${n}`, "#ff8a80"); } break;
     default: break;
   }

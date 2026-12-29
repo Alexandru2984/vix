@@ -542,6 +542,12 @@ namespace arena
     return {};
   }
 
+  bool GameServer::nameTakenLocked(const std::string &name, const std::string &roomCode) const
+  {
+    return std::any_of(players_.begin(), players_.end(), [&](const auto &entry)
+                       { return entry.second.roomCode == roomCode && equalsIgnoreAsciiCase(entry.second.name, name); });
+  }
+
   std::string GameServer::uniqueNameLocked(const std::string &requested, const std::string &roomCode, std::uint64_t number) const
   {
     std::string base = sanitizeDisplayName(requested);
@@ -549,13 +555,8 @@ namespace arena
     {
       base = makeGuestName(number);
     }
-    const auto taken = [&](const std::string &candidate)
-    {
-      return std::any_of(players_.begin(), players_.end(), [&](const auto &entry)
-                         { return entry.second.roomCode == roomCode && equalsIgnoreAsciiCase(entry.second.name, candidate); });
-    };
     std::string name = base;
-    for (int suffix = 2; taken(name); ++suffix)
+    for (int suffix = 2; nameTakenLocked(name, roomCode); ++suffix)
     {
       const std::string tail = " " + std::to_string(suffix);
       name = sanitizeDisplayName(truncateUtf8(base, maxNameLength - tail.size())) + tail;
@@ -693,14 +694,18 @@ namespace arena
               room.mode = requestedMode;
               room.ownerKey = session->addressKey;
             }
-            const auto [x, y] = worldFor(room).randomSpawn(rng_);
+            // People come first: a bot gives its name up and returns with another.
+            const std::string wanted = sanitizeDisplayName(requestedName);
+            erasePlayersLocked([&](const Player &other)
+                               { return other.bot && other.roomCode == roomCode && equalsIgnoreAsciiCase(other.name, wanted); });
+            const auto [x, y] = worldFor(room).randomSpawn(room.rng);
             Player fresh;
             fresh.id = makePlayerId(n);
             fresh.name = uniqueNameLocked(requestedName, roomCode, n);
             fresh.team = room.mode == GameMode::Teams ? balancedTeamLocked(roomCode, false) : -1;
             fresh.color = fresh.team >= 0 ? std::string(teamColors[static_cast<std::size_t>(fresh.team)])
                           : requestedColor ? std::string(playerColors[*requestedColor])
-                                           : randomColor();
+                                           : randomColor(rng_);
             if (listContains(playerSkins, requestedSkin))
             {
               fresh.skin = requestedSkin;
@@ -1186,6 +1191,7 @@ namespace arena
       room.roundStartedAt = now;
       room.roundId = makeResumeToken();
       room.intermissionUntil = now;
+      room.rng.seed(rng_());
       resetRoomObjectsLocked(room, now);
     }
     return room;

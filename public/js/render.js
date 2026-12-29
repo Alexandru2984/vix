@@ -1,7 +1,9 @@
+import { t } from "./i18n.js";
 import { ball, crownPath, ink, puckSprite, shade, starPath, teamColors, themeFor } from "./theme.js";
 
 const TAU = Math.PI * 2;
 const blockHeight = 16;
+const styleNames = { collector: "Collector", thief: "Thief", guardian: "Guardian", hunter: "Hunter" };
 const font = (weight, size) => `${weight} ${size}px Archivo, "Arial Narrow", Arial, sans-serif`;
 const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
 
@@ -497,6 +499,10 @@ export class Renderer {
     context.textBaseline = "alphabetic";
     context.font = font(player.me ? 800 : 650, size);
     if (player.name) this.outlined(player.name, player.x, player.y + 34 + size * 0.8, player.team !== undefined ? shade(teamColors[player.team], 0.55) : "#ffffff", 5);
+    if (styleNames[player.style]) {
+      context.font = font(600, size * 0.8);
+      this.outlined(t(styleNames[player.style]), player.x, player.y + 34 + size * 1.7, "#cfcbe6", 4);
+    }
     const emote = this.emotes.get(player.id);
     if (!emote) return;
     if (now > emote.until) { this.emotes.delete(player.id); return; }

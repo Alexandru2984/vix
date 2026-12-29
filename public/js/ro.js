@@ -11,6 +11,8 @@ export default {
   "{name} has the crown": "{name} are coroana", "{name} took the golden star": "{name} a luat steaua de aur",
   "You have the crown. Run!": "Ai coroana. Fugi!",
   "{name} stole {n} points from you": "{name} ți-a furat {n} puncte",
+  "The bots play harder now": "Boții joacă mai tare acum", "The bots ease off": "Boții o lasă mai moale",
+  "Collector": "Culegător", "Thief": "Hoț", "Guardian": "Paznic", "Hunter": "Vânător",
   "Golden star on the court: {n} points": "Stea de aur pe teren: {n} de puncte",
   "The zone moved": "Zona s-a mutat", "Last {n} seconds: balls count double": "Ultimele {n} secunde: mingile valorează dublu",
   "Orb run complete: +{n}": "Serie completă: +{n}",

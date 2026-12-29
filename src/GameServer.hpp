@@ -124,6 +124,9 @@ namespace arena
 
     struct RoomState
     {
+      // Decides everything that is placed on the court, so that rooms with the
+      // same seed look the same. Bots think with the shared generator.
+      std::mt19937 rng;
       std::string roundId;
       // Budget identity of the client whose join created a private room.
       std::string ownerKey;
@@ -156,6 +159,8 @@ namespace arena
       double crownY{0.0};
       // Empty while the crown lies on the floor.
       std::string crownHolder;
+      int botLevel{normalBotLevel};
+      std::chrono::steady_clock::time_point botLevelCheckAt;
       // Points of players who left, so quitting cannot hurt a team.
       std::array<int, 2> teamCarry{};
       std::vector<std::string> voteOptions;
@@ -246,6 +251,7 @@ namespace arena
     bool evictOldestDetachedLocked(const std::string &roomCode);
     bool evictAbandonedRoomLocked(const std::string &ownerKey = {});
     [[nodiscard]] std::string roomAdmissionErrorLocked(const std::string &roomCode, const std::string &ownerKey);
+    [[nodiscard]] bool nameTakenLocked(const std::string &name, const std::string &roomCode) const;
     [[nodiscard]] std::string uniqueNameLocked(const std::string &requested, const std::string &roomCode, std::uint64_t number) const;
     void closeIdleSessionsLocked(std::chrono::steady_clock::time_point now);
     void dispatchMessage(ClientConnection *session, const std::string &payload);
@@ -269,6 +275,9 @@ namespace arena
     void updateBotsLocked(std::chrono::steady_clock::time_point now);
     [[nodiscard]] Player spawnBotLocked(std::chrono::steady_clock::time_point now, const std::string &roomCode);
     void chooseBotTargetLocked(Player &bot, std::chrono::steady_clock::time_point now);
+    // Moves the room's bots one level towards the strength of its best human.
+    void adaptBotsLocked(RoomState &room, const std::string &roomCode, std::chrono::steady_clock::time_point now);
+    [[nodiscard]] const Player *richestRivalLocked(const Player &bot) const;
     [[nodiscard]] std::size_t humanCountLocked() const;
     [[nodiscard]] std::size_t spectatorCountLocked(const std::string &roomCode) const;
     [[nodiscard]] std::size_t botCountLocked() const;
@@ -349,7 +358,7 @@ namespace arena
     [[nodiscard]] double wsMessageBurstForIpLocked(const std::string &ip) const;
     [[nodiscard]] double wsMessageRefillForIpLocked(const std::string &ip) const;
 
-    [[nodiscard]] std::string randomColor();
+    [[nodiscard]] static std::string randomColor(std::mt19937 &rng);
     [[nodiscard]] static std::string makeResumeToken();
     void detachPlayerLocked(Player &player, std::chrono::steady_clock::time_point now);
     [[nodiscard]] Orb spawnOrbLocked(RoomState &room);
@@ -408,6 +417,7 @@ namespace arena
     static constexpr int tickRateTarget_{20};
     static constexpr std::size_t targetPlayersWithBots_{4};
     static constexpr std::size_t maxBots_{3};
+    static constexpr int botLevelCheckSeconds_{30};
     static constexpr int orbQuestGoal_{3};
     static constexpr int orbQuestReward_{20};
     static constexpr double playerSpeed_{235.0};
