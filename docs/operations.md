@@ -59,3 +59,22 @@ sudo /opt/vix-arena/current/scripts/verify_postgres_backup.sh \
 
 The verifier restores into a uniquely named scratch database, checks safe row
 counts and drops the scratch database on exit.
+
+## Game settings
+
+`ROUND_SECONDS` (180), `INTERMISSION_SECONDS` (12), `MAX_ROOMS_PER_IP` (4) and
+`UNJOINED_TIMEOUT_SECONDS` (60) have safe defaults and need no entry in
+`/etc/vix-arena/app.env`.
+
+Migration `003_mode_map.sql` adds the columns `mode` and `map` with defaults to
+`vix_matches` and an index for the daily and weekly leaderboard. The previous
+release keeps working with the migrated schema, so rolling back the binary does
+not need a database change.
+
+## Caching
+
+Pages link to scripts and styles under `/v/VERSION/`, where `VERSION` is a hash
+of their contents computed when the server starts. These responses may be cached
+for a year; pages are always revalidated. A deploy therefore needs no cache purge.
+An unknown version returns the current file with `no-cache`, so a page opened
+before a deploy keeps working.

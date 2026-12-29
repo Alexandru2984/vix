@@ -10,6 +10,17 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+set(VIX_SANITIZE "" CACHE STRING "Sanitizers for test builds, e.g. address,undefined or thread")
+if(VIX_SANITIZE)
+  add_compile_options(-fsanitize=${VIX_SANITIZE} -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
+  add_link_options(-fsanitize=${VIX_SANITIZE})
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  # Turn memory mistakes in this network-facing process into a clean abort.
+  add_compile_options(-fstack-protector-strong)
+  add_compile_definitions(_GLIBCXX_ASSERTIONS)
+  add_link_options(-Wl,-z,relro,-z,now)
+endif()
+
 # Boost.System is header-only since 1.69; newer distros ship no compiled
 # component, older ones (e.g. Debian bookworm) still do. Accept either.
 find_package(Boost QUIET COMPONENTS system)
@@ -51,8 +62,12 @@ endif()
 include(CTest)
 
 set(ARENA_CORE_SOURCES
+  src/GameBots.cpp
+  src/GameHistory.cpp
+  src/GameReports.cpp
   src/GameServer.cpp
-  src/Player.cpp
+  src/GameSimulation.cpp
+  src/GameSnapshots.cpp
   src/Persistence.cpp
   src/World.cpp
   src/Protocol.cpp
@@ -64,8 +79,12 @@ add_library(vix-arena-core STATIC ${ARENA_CORE_SOURCES})
 target_include_directories(vix-arena-core PUBLIC src)
 target_link_libraries(vix-arena-core PUBLIC ${VIX_BOOST_TARGET} nlohmann_json::nlohmann_json Threads::Threads ${VIX_LIBPQXX_TARGET})
 
+target_precompile_headers(vix-arena-core PRIVATE
+  <nlohmann/json.hpp> <algorithm> <chrono> <functional> <memory> <mutex> <random> <string> <unordered_map> <vector>)
+
 add_executable(vix-arena src/main.cpp)
 target_link_libraries(vix-arena PRIVATE vix-arena-core)
+target_precompile_headers(vix-arena PRIVATE <boost/asio.hpp> <boost/beast.hpp> <boost/beast/websocket.hpp> <nlohmann/json.hpp>)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(vix-arena-core PRIVATE -Wall -Wextra -Wpedantic)

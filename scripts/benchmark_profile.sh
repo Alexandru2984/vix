@@ -53,6 +53,7 @@ restart_and_verify() {
 
   set -a
   # shellcheck disable=SC1091
+  # shellcheck source=/dev/null
   source "${ENV_FILE}"
   set +a
 
@@ -88,6 +89,7 @@ status() {
   echo
   set -a
   # shellcheck disable=SC1091
+  # shellcheck source=/dev/null
   [[ -f "${ENV_FILE}" ]] && source "${ENV_FILE}"
   set +a
   curl -fsS "http://${APP_HOST:-127.0.0.1}:${APP_PORT:-18080}/api/stats" | jq '.websocket'

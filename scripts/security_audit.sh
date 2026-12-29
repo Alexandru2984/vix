@@ -17,10 +17,11 @@ require_text() {
 
 require_absent() {
   local pattern="$1"
-  local path="$2"
-  if rg -q "${pattern}" "${path}"; then
-    fail "unexpected '${pattern}' in ${path}"
-  fi
+  shift
+  local status=0
+  rg -q "${pattern}" "$@" || status=$?
+  # A missing path must not pass as "nothing found".
+  [[ "${status}" -eq 1 ]] || fail "unexpected '${pattern}' in $* (or the path is missing)"
 }
 
 if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -57,8 +58,8 @@ require_text 'MAX_ACTIVE_ROOMS=128' README.md
 require_text 'MAX_ACTIVE_ROOMS' src/main.cpp
 require_text 'canCreateRoomLocked' src/GameServer.cpp
 require_text 'pruneEmptyRoomLocked' src/GameServer.cpp
-require_text 'maxPersistentStateBytes_' src/GameServer.cpp
-require_text 'maxPersistentLeaderboardEntries_' src/GameServer.cpp
+require_text 'maxPersistentStateBytes_' src/GameHistory.cpp
+require_text 'maxPersistentLeaderboardEntries_' src/GameHistory.cpp
 require_text 'maxMigrationFileBytes' src/Persistence.cpp
 require_text 'maxMigrationFiles' src/Persistence.cpp
 require_text 'RUN_DATABASE_MIGRATIONS' src/main.cpp
@@ -85,8 +86,8 @@ require_text 'X-Forwarded-For \$remote_addr' deploy/nginx/vix-arena-proxy.conf
 require_text 'pathInside' src/main.cpp
 require_text 'maxStaticFileBytes' src/main.cpp
 require_text 'make_address\(value' src/main.cpp
-require_text 'FROM debian:bookworm-slim AS build' Dockerfile
-require_text 'FROM debian:bookworm-slim AS runtime' Dockerfile
+require_text 'FROM debian:trixie-slim AS build' Dockerfile
+require_text 'FROM debian:trixie-slim AS runtime' Dockerfile
 require_text 'COPY --from=build /app/build/vix-arena' Dockerfile
 require_text '^\.env\.\*$' .dockerignore
 require_text '^data$' .dockerignore
@@ -100,8 +101,8 @@ require_absent 'APP_HOST=0\.0\.0\.0' systemd/vix-arena.service.example
 require_absent 'User=micu' systemd deploy/systemd
 require_absent "connect-src 'self' ws: wss:" src/main.cpp
 require_absent "'unsafe-inline'" src/main.cpp
-require_absent '<style>' public/docs.html public/index.html public/stats.html
-require_absent 'innerHTML' public/app.js public/stats.js
+require_absent '<style|\sstyle=|\son[a-z]+=' public/index.html public/ro.html public/docs.html public/stats.html public/offline.html public/404.html
+require_absent 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function' public/js public/sw.js
 require_absent 'password *= *"[^"]+"' src public scripts docs README.md CMakeLists.txt systemd
 require_absent 'api[_-]?key *= *"[^"]+"' src public scripts docs README.md CMakeLists.txt systemd
 require_absent 'BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY' src public scripts docs README.md CMakeLists.txt systemd

@@ -1,44 +1,27 @@
 # VixArena
 
-VixArena is a real-time 2D multiplayer arena deployed at `https://vix.micutu.com`. The backend is a C++20 Boost.Beast HTTP/WebSocket server with an authoritative in-memory game loop, bots, abilities, chat, objectives, and a browser canvas frontend.
+VixArena is a free multiplayer browser game with three-minute rounds, playable at [vix.micutu.com](https://vix.micutu.com). Players collect balls, dash into rivals to steal points and fight for a zone or a crown. The server is written in C++20 on Boost.Beast and simulates everything; the client is plain JavaScript on a canvas, without a build step.
 
-The production service binds to `127.0.0.1` and is exposed through Nginx and Cloudflare. Operational endpoints such as `/ready` and `/metrics` are intended for localhost/Nginx-local access in production.
+## The game
 
-The HTTP rate limiter has a bounded table of 4,096 client identities and refuses
-new identities while that table is full; idle entries expire after ten minutes.
-`MAX_CONNECTIONS` caps accepted WebSocket connections across all addresses
-(default 2,048, configurable from 1 to 65,536). The per-IP cap still applies.
-Display-name and chat limits are byte budgets; Unicode characters are preserved
-whole, and control/bidirectional formatting characters are removed.
+- **Modes:** Rush (free for all with a moving zone), Crown (hold the crown for points) and Teams (Coral against Sky). Each has a permanent public room.
+- **Courts:** four maps. Players vote for the next one between rounds.
+- **Moves:** dash, shield and magnet, plus speed, double-points and freeze power-ups, combos, a golden star and a double-points finish.
+- **Friends:** private rooms with an unguessable code and a share link, chat, emotes and spectating.
+- **Progress:** levels, unlockable patterns, twelve achievements and three daily challenges. All of it stays in the player's browser and is separate from the server leaderboard.
+- **Bots** fill quiet rooms up to four players. They are marked in the standings and never enter the leaderboard.
+- **Everywhere:** keyboard, touch, gamepad; portrait and landscape phones; English and Romanian; installable as an app.
 
-## Player experience
+## Repository
 
-- Responsive lobby with room invitations, live room discovery and leaderboard preview.
-- Keyboard/touch play guide, fullscreen and a spectator camera that can follow
-  the leader or cycle through players.
-- Device-local personal best, points gained, completed rounds, wins and six
-  achievements. Round IDs prevent duplicate milestones after resync/reload.
-  These are personal milestones, not authenticated server rankings.
-- Explicit leave releases the player immediately; transient disconnects retain
-  the existing reconnect grace. Reconnect bearer tokens use tab-scoped session
-  storage; preferences and personal progress use local storage with a fallback.
-- Bounded offline asset cache and a connection-recovery page. Live APIs and
-  arbitrary asset query strings are never cached.
-
-The current delivery plan is [docs/PRODUCT_PLAN.md](docs/PRODUCT_PLAN.md).
-The latest audit is [docs/security-review-2026-11-29.md](docs/security-review-2026-11-29.md).
-
-## Validation and CI
-
-Use Node.js 24 (`.node-version`) and `npm ci`. `npm test` runs the isolated
-build/unit/smoke, security regression, browser-storage, dependency audit,
-benchmark-tooling, browser and local load checks. Raw browser/load commands
-default to test ports 18180/18280 instead of the production port.
-
-For a focused browser check, use
-`SKIP_BUILD=true ./scripts/e2e.sh e2e/seo.spec.ts --project=desktop` after building.
-GitHub workflows pin actions by immutable commit, use Node 24, and also run the
-isolated PostgreSQL startup-recovery drill. Dependabot covers npm and actions.
+| Path | Contents |
+| --- | --- |
+| `src/` | Server. `GameServer.cpp` handles sessions and messages, `GameSimulation.cpp` the rules, `GameBots.cpp` the bots, `GameSnapshots.cpp` state for clients, `GameHistory.cpp` and `Persistence.cpp` results, `main.cpp` HTTP and configuration. |
+| `public/js/` | Client modules. `match.js` predicts and interpolates, `render.js` draws, `hud.js` and `lobby.js` own the interface, `progress.js` the personal profile. |
+| `public/ro.html` | Generated from `public/index.html` and `scripts/pages.ro.json` by `node scripts/build_pages.mjs`. |
+| `migrations/` | Forward-only PostgreSQL migrations. |
+| `tests/`, `e2e/`, `scripts/*_regression.mjs` | Unit, browser and live protocol tests. |
+| `docs/` | [Protocol](docs/protocol.md), [operations](docs/operations.md), [incident response](docs/incident-response.md), [security review](docs/security-review-2026-12-29.md), [plan](docs/PRODUCT_PLAN.md). |
 
 ## Quick Start
 
@@ -111,55 +94,34 @@ Available presets:
 
 ## Tests
 
-```bash
-./scripts/check.sh
-```
-
-For the full local CI gate:
+Use Node.js 24 (`.node-version`).
 
 ```bash
 npm ci
 npx playwright install chromium
-./scripts/ci.sh
+npm test
 ```
 
-Browser and load checks can also be run independently:
+`npm test` runs everything below in sequence. Each part also works alone; the tests start their own servers on loopback ports with temporary data.
 
-```bash
-./scripts/e2e.sh
-./scripts/load_check.sh
-```
+| Command | Covers |
+| --- | --- |
+| `./scripts/check.sh` | Build, C++ unit tests, HTTP endpoints and headers |
+| `npm run test:unit` | Client logic, translations, page metadata, referenced files |
+| `npm run test:security` | Connection limits, rate limiting, Unicode, response headers |
+| `node scripts/gameplay_regression.mjs` | Real rounds of every mode through the protocol; `TEST_DATABASE_URL` adds a disposable PostgreSQL database |
+| `SKIP_BUILD=true ./scripts/e2e.sh` | Playwright on desktop, portrait and landscape, with axe accessibility checks; accepts Playwright arguments |
+| `SKIP_BUILD=true ./scripts/load_check.sh` | Short local WebSocket load |
+| `./scripts/security_audit.sh` | Guardrails for configuration and source |
 
-For the C++ unit suite only:
-
-```bash
-./scripts/build.sh
-ctest --test-dir build --output-on-failure
-```
-
-The current unit tests cover text validation, world bounds/collision/spawn behavior, protocol serialization, bad WebSocket payload handling, join flow, chat broadcast, rate limiting, and bot cleanup when the last human leaves.
+For sanitizer builds pass `-DVIX_SANITIZE=address,undefined` or `-DVIX_SANITIZE=thread` to CMake and point `BUILD_DIR` at the result.
 
 ## CI
 
-GitHub Actions workflows live in `.github/workflows/`.
-
-- `CI`: installs system dependencies and Node dependencies, builds Release with Ninja, runs CTest, starts temporary localhost servers, verifies HTTP endpoints, metrics, security headers, WebSocket Origin handling, benchmark report/gate tooling, browser E2E, responsive/mobile layout, accessibility, PWA metadata/service-worker behavior, and a short WebSocket load smoke test.
-- `CodeQL`: builds the C++ application and runs GitHub CodeQL analysis on pushes, pull requests, weekly schedule, and manual dispatch.
-- `Deploy VPS`: manual production deploy. It runs CI in GitHub, SSHes into the VPS, pulls the selected branch with `git pull --ff-only`, optionally runs full CI again on the VPS, validates Nginx, restarts `vix-arena.service`, verifies local HTTP/API health, confirms localhost-only binding, and checks WSS through local Nginx.
-
-Dependabot is configured for weekly GitHub Actions updates in `.github/dependabot.yml`.
-
-### Manual VPS Deploy Workflow
-
-Add these repository secrets before using `Deploy VPS`:
-
-- `VPS_HOST`: SSH hostname or IP for the VPS.
-- `VPS_USER`: SSH user, normally `micu`.
-- `VPS_PORT`: SSH port, normally `22`.
-- `VPS_SSH_KEY`: private SSH key allowed to log in as `micu`.
-- `VPS_KNOWN_HOSTS`: output of `ssh-keyscan -p <port> <host>` for strict host checking.
-
-The VPS-side deploy script is `scripts/deploy_vps.sh`. It refuses a dirty worktree, does not commit or push code, and keeps a previous binary backup so it can restore the old service if post-restart checks fail.
+- `CI` runs the server checks, client checks, three browser projects, two sanitizer builds and the container image in parallel. The job `Build, test, smoke, audit` passes only when all of them did and is required for `main`.
+- `CodeQL` analyses the C++ code, the JavaScript code and the workflows.
+- `Deploy VPS` is started by hand. It repeats the checks, then runs `scripts/deploy_vps.sh` on the server; see [docs/operations.md](docs/operations.md). It needs the secrets `VPS_HOST`, `VPS_USER`, `VPS_PORT`, `VPS_SSH_KEY` and `VPS_KNOWN_HOSTS`.
+- Dependabot updates npm packages, actions and the container base weekly. Actions are pinned by commit.
 
 ## Environment
 
@@ -169,17 +131,21 @@ For startup safety, `.env` is capped at 64 KiB, 512 lines, and 4 KiB per line.
 ```bash
 APP_HOST=127.0.0.1
 APP_PORT=18080
-WS_HOST=127.0.0.1
-WS_PORT=18081
 PUBLIC_URL=https://vix.micutu.com
 ALLOWED_ORIGINS=https://vix.micutu.com,http://127.0.0.1:18080,http://localhost:18080
 ALLOW_MISSING_ORIGIN=false
 DATA_DIR=./data
 DATABASE_URL=postgresql:///vix_arena
 RUN_DATABASE_MIGRATIONS=true
+ROUND_SECONDS=180
+INTERMISSION_SECONDS=12
+RESUME_GRACE_SECONDS=45
 MAX_PLAYERS_PER_ROOM=64
 MAX_ACTIVE_ROOMS=128
+MAX_CONNECTIONS=2048
 MAX_CONNECTIONS_PER_IP=16
+MAX_ROOMS_PER_IP=4
+UNJOINED_TIMEOUT_SECONDS=60
 WS_MESSAGE_BURST=36
 WS_MESSAGE_REFILL_PER_SECOND=14
 MAX_INVALID_MESSAGES_PER_CONNECTION=5
@@ -202,16 +168,16 @@ Production runs `vix-arena --migrate-only` with the database-owner credential
 before starting the service, then sets `RUN_DATABASE_MIGRATIONS=false` for the
 non-owner runtime role. With automatic migrations disabled, startup verifies
 the existing schema before enabling PostgreSQL persistence.
-The `MAX_CONNECTIONS_PER_IP`, `MAX_ACTIVE_ROOMS`, `WS_MESSAGE_*`, `MAX_INVALID_MESSAGES_PER_CONNECTION`, and `HTTP_RATE_LIMIT_*` values are runtime safety limits. Private rooms are capped globally by `MAX_ACTIVE_ROOMS` and empty private rooms are pruned after the last player leaves. `BENCHMARK_SOURCE_IPS` is a comma-separated allowlist of trusted benchmark IPs that receive the higher `BENCHMARK_*` limits while normal visitors keep the production defaults.
+The `MAX_*`, `UNJOINED_TIMEOUT_SECONDS`, `WS_MESSAGE_*` and `HTTP_RATE_LIMIT_*` values are safety limits. An IPv6 /64 network counts as one address. Private rooms are capped globally by `MAX_ACTIVE_ROOMS` and per address by `MAX_ROOMS_PER_IP`, and disappear after the last player leaves. Sockets that never join a room are closed after `UNJOINED_TIMEOUT_SECONDS`. `BENCHMARK_SOURCE_IPS` is a comma-separated allowlist of trusted benchmark IPs that receive the higher `BENCHMARK_*` limits while normal visitors keep the production defaults.
 
 Production uses `DATA_DIR=/var/lib/vix-arena`; see
 [docs/operations.md](docs/operations.md) for identities, releases, backups and
 rollback.
 
-Benchmark profile for source IP `81.181.166.237`:
+Benchmark profile for a load generator at `203.0.113.10` (a documentation address; use your own):
 
 ```bash
-BENCHMARK_SOURCE_IPS=81.181.166.237
+BENCHMARK_SOURCE_IPS=203.0.113.10
 BENCHMARK_MAX_PLAYERS_PER_ROOM=256
 BENCHMARK_MAX_CONNECTIONS_PER_IP=128
 BENCHMARK_WS_MESSAGE_BURST=120
@@ -224,15 +190,15 @@ For repeatable benchmarks:
 
 ```bash
 # On the Vix VPS, enable/disable the temporary allowlist profile:
-scripts/benchmark_profile.sh enable 81.181.166.237
+scripts/benchmark_profile.sh enable 203.0.113.10
 scripts/benchmark_profile.sh status
 scripts/benchmark_profile.sh disable
 
 # From the benchmark VPS, run the whole flow in one command if it can SSH to the Vix VPS:
-SOURCE_IP=81.181.166.237 ORIGIN_SSH=micu@<origin-ip> TARGET=https://vix.micutu.com scripts/benchmark_one_step.sh
+SOURCE_IP=203.0.113.10 ORIGIN_SSH=micu@<origin-ip> TARGET=https://vix.micutu.com scripts/benchmark_one_step.sh
 
 # The same flow with a local performance gate:
-SOURCE_IP=81.181.166.237 \
+SOURCE_IP=203.0.113.10 \
 ORIGIN_SSH=micu@<origin-ip> \
 TARGET=https://vix.micutu.com \
 RUN_BENCHMARK_GATE=true \
@@ -242,7 +208,7 @@ BENCH_GATE_MAX_WS_P95_MS=300 \
 scripts/benchmark_one_step.sh
 
 # One-step extreme profile:
-SOURCE_IP=81.181.166.237 \
+SOURCE_IP=203.0.113.10 \
 ORIGIN_SSH=micu@<origin-ip> \
 TARGET=https://vix.micutu.com \
 BENCHMARK_SUITE=extreme \
@@ -262,7 +228,7 @@ BENCHMARK_WS_MESSAGE_BURST=1200 \
 BENCHMARK_WS_MESSAGE_REFILL_PER_SECOND=600 \
 BENCHMARK_HTTP_RATE_LIMIT_BURST=50000 \
 BENCHMARK_HTTP_RATE_LIMIT_REFILL_PER_SECOND=30000 \
-scripts/benchmark_profile.sh enable 81.181.166.237
+scripts/benchmark_profile.sh enable 203.0.113.10
 
 # Then run this from the benchmark VPS:
 TARGET=https://vix.micutu.com \
@@ -274,42 +240,7 @@ WS_SHARDED_ROOMS=10 \
 scripts/benchmark_extreme.sh
 ```
 
-See [BENCHMARK.md](BENCHMARK.md) for measured HTTP/WebSocket results, interpretation notes, and the current CV-ready benchmark wording. See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for the latest practical security review.
-
-## Features
-
-- Server-authoritative movement, bounds, obstacles, scoring, pickups, powerups, hazards, and abilities.
-- 20 ticks/sec authoritative game loop.
-- WebSocket protocol for join, input, abilities, chat, ping/pong, snapshots, resync, spectating, and session resume.
-- Full and delta snapshots (`snapshot_delta`) with per-client baseline negotiation and optional `permessage-deflate` compression.
-- Session resume: dropped players stay detached within a grace period and reclaim their slot and score with a bearer resume token.
-- Spectator mode: join read-only to watch a room live; the client camera trails the current leader.
-- Dash-to-bump combat: dashing into a rival knocks them back and steals points, with brief post-bump protection.
-- Bots fill the arena for solo play when humans are connected.
-- Contested control zone, danger zones, Orb Run mini quest, leaderboard, lobby leaderboard preview, round summary overlay, minimap, event feed, room browser, objective markers, and score feedback.
-- Responsive browser frontend with canvas rendering, interpolation, keyboard controls, touch joystick, chat, click-to-mute, settings drawer, HUD, FPS/snapshot-rate indicators, and connection metrics.
-- Reduced-effects mode for lower-motion or lower-power clients.
-- Server-shutdown notice so clients show a restart banner instead of churning reconnects.
-- PWA metadata, app icons, and a conservative service worker for static assets without caching live API/WebSocket traffic.
-- PostgreSQL-backed leaderboard and recent match history, with JSON-on-disk fallback.
-- Public stats page for runtime counters, leaderboard, and recent matches.
-- HTTP endpoints for health, public state, runtime stats, leaderboard, match history, docs, and static frontend files.
-- Prometheus-style `/metrics` endpoint with connection, message, tick-duration, gameplay, and rejection counters.
-
-## Stack
-
-- C++20
-- Boost.Beast / Boost.Asio
-- nlohmann/json
-- PostgreSQL
-- libpqxx
-- CMake
-- Browser canvas frontend
-- Playwright browser E2E, accessibility, responsive, PWA, and WebSocket load checks
-- systemd service
-- Nginx reverse proxy
-- Certbot TLS
-- Cloudflare in front of the VPS
+See [BENCHMARK.md](BENCHMARK.md) for measured HTTP/WebSocket results, interpretation notes, and the current CV-ready benchmark wording. See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for the security reviews.
 
 ## Architecture
 
@@ -321,56 +252,26 @@ Cloudflare
 Nginx
   | localhost proxy
 vix-arena C++ server
-  |-- HTTP routes: /, /stats, /docs, /health, /ready, /api/state, /api/stats, /api/rooms, /api/leaderboard, /api/matches, /metrics
-  |-- WebSocket route: /ws
+  |-- HTTP: pages, JSON API, health, readiness, metrics
+  |-- WebSocket: /ws
   |-- authoritative game loop
   |-- in-memory players, bots, pickups, rounds, chat history
   |-- PostgreSQL persistence for completed matches and leaderboard aggregation
   |-- JSON fallback state file when DATABASE_URL is not configured or DB is unavailable
 ```
 
-## WebSocket Protocol
-
-Detailed protocol notes live in [docs/protocol.md](docs/protocol.md).
-
-Client messages:
-
-```json
-{"type":"join","name":"Micu","protocolVersion":2,"supports":["snapshot_delta"]}
-{"type":"join","name":"Micu","room":"duel-room","protocolVersion":2,"supports":["snapshot_delta"]}
-{"type":"input","up":true,"down":false,"left":false,"right":true,"seq":123}
-{"type":"ability","ability":"dash"}
-{"type":"ability","ability":"shield"}
-{"type":"ability","ability":"magnet"}
-{"type":"chat","message":"salut"}
-{"type":"ping","t":1710000000000}
-```
-
-Server messages:
-
-```json
-{"type":"welcome","protocolVersion":2,"serverTimeMs":1779035000000,"id":"p-1","room":"duel-room","features":["snapshot_delta"],"world":{"width":2000,"height":1200,"obstacles":[]}}
-{"type":"snapshot","protocolVersion":2,"snapshotId":1,"baseSnapshotId":null,"tick":1,"full":true,"serverTimeMs":1779035000050,"players":[],"orbs":[],"powerups":[],"hazards":[{"id":"h-1","x":520,"y":760,"radius":46,"penaltyPerSecond":3,"color":"#ff5c8a"}],"controlZone":{"x":1000,"y":600,"radius":150,"pointsPerSecond":2},"round":{"number":1,"phase":"active","secondsRemaining":180},"events":[]}
-{"type":"snapshot_delta","protocolVersion":2,"snapshotId":2,"baseSnapshotId":1,"tick":2,"full":false,"serverTimeMs":1779035000100,"players":[],"removedPlayers":[],"orbs":[],"removedOrbs":[],"powerups":[],"removedPowerups":[],"hazards":[],"removedHazards":[],"events":[],"removedEvents":[]}
-{"type":"chat","from":"Micu","message":"salut","timestamp":"2026-05-03T17:00:00Z"}
-{"type":"player_joined","id":"p-1","name":"Micu"}
-{"type":"player_left","id":"p-1"}
-{"type":"pong","t":1710000000000}
-```
-
 ## API
 
 - `GET /health`: service status, player counts, uptime.
-- `GET /ready`: readiness status, including PostgreSQL configuration and schema version. In production Nginx allows this endpoint only from localhost.
-- `GET /api/state`: public game state, world metadata, pickups, hazards, round, events. Add `?room=duel-room` when you already know a room code and want that room's live state.
-- `GET /api/stats`: operational counters. Add `?room=duel-room` for live player/round counts scoped to a known room while keeping process-level counters visible.
-- `GET /api/rooms`: active room summary used by the lobby room browser. Public is listed by code; invite-by-link room codes are hidden and exposed only as aggregate counts.
-- `GET /api/leaderboard`: persistent top players sorted by wins, best score, total score, and name. Add `?room=duel-room` for a room-scoped board. Uses PostgreSQL when enabled.
-- `GET /api/matches`: recent persisted round results. Add `?room=duel-room` for room-scoped history. Uses PostgreSQL when enabled.
-- `GET /metrics`: Prometheus text metrics. In production Nginx allows this endpoint only from localhost.
-- `GET /stats`: public stats page with leaderboard and match history.
-- `GET /docs`: browser documentation page.
-- `GET /`: game frontend.
+- `GET /ready`: readiness, including PostgreSQL and schema version. Localhost only in production.
+- `GET /api/state`: live state of the public room; add `?room=CODE` for a room whose code you know.
+- `GET /api/stats`: runtime counters, optionally scoped with `?room=CODE`.
+- `GET /api/rooms`: public rooms with mode and player counts. Private rooms appear only as a total.
+- `GET /api/leaderboard`: players by wins, best score and total score. `period` is `day`, `week` or `all`; `room` limits it to one room.
+- `GET /api/matches`: recent rounds. Codes of private rooms are removed unless the request names the room.
+- `GET /metrics`: Prometheus metrics. Localhost only in production.
+
+The WebSocket protocol at `/ws` is described in [docs/protocol.md](docs/protocol.md).
 
 ## Observability
 
@@ -420,14 +321,7 @@ Deploy verification:
 
 `deploy_check.sh` requires local health to pass and reports public Cloudflare/routing issues as warnings.
 
-PostgreSQL schema:
-
-```bash
-psql "$DATABASE_URL" -f migrations/001_initial.sql
-psql "$DATABASE_URL" -c '\dt vix_*'
-```
-
-The application also runs pending `migrations/*.sql` files automatically on startup when `DATABASE_URL` is set. Applied versions are tracked in `schema_migrations`.
+Pending `migrations/*.sql` files run on startup when `DATABASE_URL` is set, unless `RUN_DATABASE_MIGRATIONS=false`. Production applies them separately before switching releases. Applied versions are tracked in `schema_migrations`.
 
 ## Security Notes
 
@@ -439,12 +333,13 @@ The application also runs pending `migrations/*.sql` files automatically on star
 - WebSocket connections are capped per remote address before entering the arena.
 - WebSocket messages use a per-connection token bucket to reduce spam bursts.
 - Repeated invalid WebSocket protocol messages close the connection.
+- Joins and chat have their own token bucket per connection, names are unique within a room, and vocabularies such as skins, emotes and maps are closed lists.
 - HTTP request headers and bodies are bounded before routing.
 - Static file responses are size-capped before file reads.
 - Dynamic HTTP endpoints use a lightweight per-client token bucket rate limit.
 - Per-client WebSocket outboxes are capped to avoid unbounded memory growth.
 - Danger-zone damage is computed server-side and shield immunity is enforced server-side.
-- The app handles `SIGTERM`/`SIGINT` for graceful shutdown under a hardened systemd unit with no Linux capabilities, `NoNewPrivileges`, `ProtectSystem=strict`, namespace restrictions, syscall filtering, hidden process visibility, and write access limited to `/home/micu/vix/data`.
+- The app handles `SIGTERM`/`SIGINT` for graceful shutdown under a hardened systemd unit with no Linux capabilities, `NoNewPrivileges`, `ProtectSystem=strict`, namespace restrictions, syscall filtering, hidden process visibility, and write access limited to its data directory.
 - HTTP responses include baseline security headers: CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, and `Permissions-Policy`.
 - Display names and chat messages are length-limited and cleaned of control characters.
 - WebSocket payload size is capped before JSON parsing.
@@ -455,10 +350,9 @@ The application also runs pending `migrations/*.sql` files automatically on star
 - No shell execution, user file paths, direct user database access, or arbitrary code execution is exposed.
 - Database writes are parameterized through libpqxx and happen from a bounded background queue at round end, not on every tick.
 
-## Current Limitations
+## Limitations
 
-- Private rooms are invite-by-link room codes, not password-protected rooms.
-- CI is active for build, smoke, security audit, browser E2E, responsive/mobile checks, accessibility, PWA checks, client performance HUD checks, load smoke, and CodeQL.
-- PostgreSQL persistence tracks completed rounds and participant stats, not full accounts or long-term player identity.
-- No binary protocol yet.
-- Horizontal scaling would require external state or pub/sub.
+- A private room is protected by its code only; anyone who has the code can enter.
+- There are no accounts. Names are not reserved, so the leaderboard groups results by name.
+- State lives in one process. Horizontal scaling would need shared state.
+- Snapshots are JSON, not a binary format.

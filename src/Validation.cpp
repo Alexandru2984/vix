@@ -2,17 +2,43 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
+#include <string_view>
 
 namespace arena
 {
   namespace
   {
+    // Characters that render as nothing (or as blank space) and can therefore
+    // produce empty-looking or visually identical names.
+    bool isBlankOrInvisible(unsigned int p)
+    {
+      return p < 0x20 || (p >= 0x7F && p <= 0xA0) || p == 0xAD || p == 0x34F || p == 0x61C ||
+             (p >= 0x115F && p <= 0x1160) || p == 0x1680 || (p >= 0x17B4 && p <= 0x17B5) ||
+             (p >= 0x180B && p <= 0x180F) || (p >= 0x2000 && p <= 0x200F) || (p >= 0x2028 && p <= 0x202F) ||
+             (p >= 0x205F && p <= 0x206F) || p == 0x2800 || p == 0x3000 || p == 0x3164 ||
+             p == 0xFEFF || p == 0xFFA0 || (p >= 0xFFF0 && p <= 0xFFFB) ||
+             (p >= 0x1D173 && p <= 0x1D17A) || (p >= 0xE0000 && p <= 0xE0FFF);
+    }
+
+    bool isVariationSelector(unsigned int p)
+    {
+      return p >= 0xFE00 && p <= 0xFE0F;
+    }
+
+    bool isCombiningMark(unsigned int p)
+    {
+      return (p >= 0x300 && p <= 0x36F) || (p >= 0x483 && p <= 0x489) || (p >= 0x1AB0 && p <= 0x1AFF) ||
+             (p >= 0x1DC0 && p <= 0x1DFF) || (p >= 0x20D0 && p <= 0x20FF) || (p >= 0xFE20 && p <= 0xFE2F);
+    }
+
     std::string cleanText(const std::string &input, std::size_t maxLen)
     {
       std::string out;
       out.reserve(std::min(input.size(), maxLen));
 
       bool lastWasSpace = false;
+      int stackedMarks = 0;
       for (std::size_t i = 0; i < input.size();)
       {
         const auto c = static_cast<unsigned char>(input[i]);
@@ -33,10 +59,21 @@ namespace arena
           valid = valid && (bytes != 2 || point >= 0x80) && (bytes != 3 || point >= 0x800) &&
                   (bytes != 4 || point >= 0x10000) && point <= 0x10FFFF && !(point >= 0xD800 && point <= 0xDFFF);
         }
-        // Strip control/bidi formatting characters that can disguise names.
-        if (!valid || point < 32 || (point >= 0x7F && point <= 0x9F) ||
-            (point >= 0x200B && point <= 0x200F) || (point >= 0x202A && point <= 0x202E) ||
-            (point >= 0x2066 && point <= 0x2069) || (bytes == 1 && std::isspace(c)))
+        if (valid && isVariationSelector(point))
+        {
+          i += bytes;
+          continue;
+        }
+        // Two marks per base character cover real orthographies; more is noise
+        // that spills over neighbouring lines.
+        stackedMarks = valid && isCombiningMark(point) ? stackedMarks + 1 : 0;
+        if (stackedMarks > 2 || (stackedMarks > 0 && out.empty()))
+        {
+          i += bytes;
+          continue;
+        }
+        // Control, bidi and invisible characters can disguise names.
+        if (!valid || isBlankOrInvisible(point) || (bytes == 1 && std::isspace(c)))
         {
           if (!lastWasSpace && !out.empty() && out.size() < maxLen)
           {
@@ -100,8 +137,13 @@ namespace arena
     return out.size() < 3 ? "public" : out;
   }
 
-  bool isTruthyBoolJsonCompatible(bool value)
+  bool isReservedDisplayName(const std::string &name)
   {
-    return value;
+    static constexpr std::string_view reserved[] = {
+        "admin", "administrator", "moderator", "mod", "server", "system", "vixarena", "vix arena", "bot"};
+    std::string lower(name);
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c)
+                   { return static_cast<char>(std::tolower(c)); });
+    return std::find(std::begin(reserved), std::end(reserved), lower) != std::end(reserved);
   }
 }

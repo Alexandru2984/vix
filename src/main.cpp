@@ -12,6 +12,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -56,6 +57,9 @@ namespace
   };
 
   arena::HttpRateLimiter gHttpRateLimiter;
+  // Path prefix for the client's scripts and styles, e.g. "/v/0123456789abcdef".
+  // Set once before the server starts to accept connections.
+  std::string gAssetPrefix;
   std::atomic<std::uint64_t> gHttpResponsesTotal{0};
   std::atomic<std::uint64_t> gHttpDynamicRequestsTotal{0};
   std::atomic<std::uint64_t> gHttpRateLimitRejectionsTotal{0};
@@ -292,6 +296,10 @@ namespace
       return "image/png";
     if (ext == ".svg")
       return "image/svg+xml";
+    if (ext == ".woff2")
+      return "font/woff2";
+    if (ext == ".webmanifest")
+      return "application/manifest+json; charset=utf-8";
     return "application/octet-stream";
   }
 
@@ -316,6 +324,31 @@ namespace
 
     const auto mismatch = std::mismatch(canonicalRoot.begin(), canonicalRoot.end(), canonicalPath.begin(), canonicalPath.end());
     return mismatch.first == canonicalRoot.end();
+  }
+
+  // FNV-1a over names and contents of everything a page links to by version.
+  std::string assetPrefix(const std::filesystem::path &publicRoot)
+  {
+    std::vector<std::filesystem::path> files{publicRoot / "styles.css"};
+    std::error_code ec;
+    for (const auto &entry : std::filesystem::directory_iterator(publicRoot / "js", ec))
+    {
+      files.push_back(entry.path());
+    }
+    std::sort(files.begin(), files.end());
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (const auto &file : files)
+    {
+      std::string content;
+      readFile(file, content);
+      for (const unsigned char byte : file.filename().string() + '\n' + content)
+      {
+        hash = (hash ^ byte) * 1099511628211ULL;
+      }
+    }
+    std::ostringstream prefix;
+    prefix << "/v/" << std::hex << std::setw(16) << std::setfill('0') << hash;
+    return prefix.str();
   }
 
   bool safeTarget(std::string_view target)
@@ -479,9 +512,13 @@ namespace
         "img-src 'self' data:; "
         "worker-src 'self'; "
         "manifest-src 'self'; "
-        "base-uri 'self'; "
+        "object-src 'none'; "
+        "base-uri 'none'; "
+        "form-action 'none'; "
         "frame-ancestors 'none'";
     res.set("Content-Security-Policy", contentSecurityPolicy);
+    res.set("Cross-Origin-Opener-Policy", "same-origin");
+    res.set("Cross-Origin-Resource-Policy", "same-origin");
     res.keep_alive(req.keep_alive());
     res.body() = std::move(body);
     res.prepare_payload();
@@ -520,6 +557,11 @@ namespace
         websocket::permessage_deflate pmd;
         pmd.server_enable = true;
         pmd.compLevel = 3;
+        // Snapshots are about 1 KiB, so a 4 KiB window keeps the ratio while
+        // cutting per-connection zlib state to a fraction of the default.
+        pmd.server_max_window_bits = 12;
+        pmd.client_max_window_bits = 12;
+        pmd.memLevel = 4;
         ws_.set_option(pmd);
       }
       beast::error_code ec;
@@ -779,7 +821,7 @@ namespace
         {
           clientAddress = endpoint.address().to_string();
         }
-        if (!gHttpRateLimiter.allow(clientAddress))
+        if (!gHttpRateLimiter.allow(arena::clientAddressKey(clientAddress)))
         {
           ++gHttpRateLimitRejectionsTotal;
           res = makeResponse(req_, http::status::too_many_requests, "rate limit", "text/plain; charset=utf-8");
@@ -816,7 +858,16 @@ namespace
       }
       else if (target == "/api/leaderboard")
       {
-        res = makeResponse(req_, http::status::ok, game_.leaderboardJson(roomFilter).dump(), "application/json; charset=utf-8");
+        const std::string period = queryParam(query, "period");
+        const int days = period == "day" ? 1 : period == "week" ? 7 : 0;
+        if (days == 0 && !period.empty() && period != "all")
+        {
+          res = makeResponse(req_, http::status::bad_request, R"({"error":"period must be day, week or all"})", "application/json; charset=utf-8");
+        }
+        else
+        {
+          res = makeResponse(req_, http::status::ok, game_.leaderboardJson(roomFilter, days).dump(), "application/json; charset=utf-8");
+        }
       }
       else if (target == "/api/matches")
       {
@@ -854,7 +905,39 @@ namespace
                         { self->onWrite(ec, sp->need_eof()); });
     }
 
-    static std::string staticFileEtag(const std::filesystem::path &path, std::uintmax_t size)
+    // Proxies that recompress a response weaken its validator to W/"...", and
+    // clients may send several; compare weakly as RFC 9110 requires here.
+    static bool etagMatches(std::string_view header, const std::string &etag)
+    {
+      return header == "*" || header.find(etag) != std::string_view::npos;
+    }
+
+    // Maps "/v/VERSION/js/main.js" to "/js/main.js". Returns whether VERSION is
+    // the current one; other versions get the current file without long caching.
+    static bool stripAssetPrefix(std::string &target)
+    {
+      const auto rest = target.starts_with("/v/") ? target.find('/', 3) : std::string::npos;
+      if (rest == std::string::npos || (target.compare(rest, 4, "/js/") != 0 && target.compare(rest, std::string::npos, "/styles.css") != 0))
+      {
+        return false;
+      }
+      const bool current = target.compare(0, rest, gAssetPrefix) == 0;
+      target.erase(0, rest);
+      return current;
+    }
+
+    static void linkVersionedAssets(std::string &html)
+    {
+      for (const std::string_view link : {"\"/js/", "\"/styles.css\""})
+      {
+        for (auto at = html.find(link); at != std::string::npos; at = html.find(link, at + gAssetPrefix.size() + link.size()))
+        {
+          html.insert(at + 1, gAssetPrefix);
+        }
+      }
+    }
+
+    static std::string staticFileEtag(const std::filesystem::path &path, std::uintmax_t size, std::string_view version)
     {
       std::error_code ec;
       const auto mtime = std::filesystem::last_write_time(path, ec);
@@ -864,12 +947,13 @@ namespace
       }
       const auto stamp = static_cast<std::uint64_t>(mtime.time_since_epoch().count());
       std::ostringstream tag;
-      tag << "\"" << std::hex << stamp << "-" << size << "\"";
+      tag << "\"" << std::hex << stamp << "-" << size << version << "\"";
       return tag.str();
     }
 
-    void serveFile(const std::string &target, http::response<http::string_body> &res)
+    void serveFile(std::string target, http::response<http::string_body> &res)
     {
+      const bool immutable = stripAssetPrefix(target);
       if (!safeTarget(target))
       {
         res = makeResponse(req_, http::status::bad_request, "bad request", "text/plain; charset=utf-8");
@@ -890,6 +974,10 @@ namespace
       {
         path /= "stats.html";
       }
+      else if (target == "/ro")
+      {
+        path /= "ro.html";
+      }
       else
       {
         const std::filesystem::path relative = std::filesystem::path(target.substr(1)).lexically_normal();
@@ -904,6 +992,14 @@ namespace
       std::error_code ec;
       if (!std::filesystem::exists(path, ec))
       {
+        const auto accept = req_.find(http::field::accept);
+        std::string page;
+        if (accept != req_.end() && accept->value().find("text/html") != std::string_view::npos && readFile(publicRoot / "404.html", page))
+        {
+          linkVersionedAssets(page);
+          res = makeResponse(req_, http::status::not_found, std::move(page), "text/html; charset=utf-8");
+          return;
+        }
         res = makeResponse(req_, http::status::not_found, "not found", "text/plain; charset=utf-8");
         return;
       }
@@ -924,11 +1020,17 @@ namespace
         return;
       }
 
-      const std::string cacheControl = target == "/" || target == "/docs" || target == "/stats" || target == "/sw.js" || target == "/manifest.json" ? "no-store" : "public, max-age=300";
-      const std::string etag = staticFileEtag(path, size);
+      // Pages always revalidate and link to scripts and styles by content
+      // version, so these can be cached for good and a deploy never mixes two
+      // releases. The offline page must work with the plain, precached address.
+      const auto extension = path.extension();
+      const bool media = extension == ".woff2" || extension == ".png" || extension == ".svg";
+      const bool page = extension == ".html" && path.filename() != "offline.html";
+      const std::string cacheControl = immutable ? "public, max-age=31536000, immutable" : media ? "public, max-age=86400" : "no-cache";
+      const std::string etag = staticFileEtag(path, size, page ? gAssetPrefix : "");
       if (!etag.empty())
       {
-        if (const auto match = req_.find(http::field::if_none_match); match != req_.end() && std::string(match->value()) == etag)
+        if (const auto match = req_.find(http::field::if_none_match); match != req_.end() && etagMatches(match->value(), etag))
         {
           res = makeResponse(req_, http::status::not_modified, "", mimeType(path));
           res.set(http::field::etag, etag);
@@ -942,6 +1044,10 @@ namespace
       {
         res = makeResponse(req_, http::status::not_found, "not found", "text/plain; charset=utf-8");
         return;
+      }
+      if (page)
+      {
+        linkVersionedAssets(body);
       }
 
       res = makeResponse(req_, http::status::ok, std::move(body), mimeType(path));
@@ -1024,9 +1130,27 @@ namespace
   };
 }
 
+// One failing handler must not take the whole service down with it.
+void runNetworkThread(asio::io_context &ioc)
+{
+  while (true)
+  {
+    try
+    {
+      ioc.run();
+      return;
+    }
+    catch (const std::exception &e)
+    {
+      logJson("error", "network_handler_failed", {{"error", e.what()}});
+    }
+  }
+}
+
 int runServer(bool migrateOnly)
 {
   const std::filesystem::path root = std::filesystem::current_path();
+  gAssetPrefix = assetPrefix(root / "public");
   const auto fileEnv = readDotEnv(root / ".env");
   const std::string appHost = envString(fileEnv, "APP_HOST", "127.0.0.1");
   const int appPort = envInt(fileEnv, "APP_PORT", 18080);
@@ -1053,12 +1177,18 @@ int runServer(bool migrateOnly)
   gameLimits.maxPlayersPerRoom = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_PLAYERS_PER_ROOM", static_cast<int>(gameLimits.maxPlayersPerRoom))));
   gameLimits.maxActiveRooms = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_ACTIVE_ROOMS", static_cast<int>(gameLimits.maxActiveRooms))));
   gameLimits.maxConnectionsPerIp = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_CONNECTIONS_PER_IP", static_cast<int>(gameLimits.maxConnectionsPerIp))));
+  gameLimits.maxRoomsPerIp = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "MAX_ROOMS_PER_IP", static_cast<int>(gameLimits.maxRoomsPerIp))));
+  gameLimits.unjoinedTimeoutSeconds = std::max(5, envInt(fileEnv, "UNJOINED_TIMEOUT_SECONDS", gameLimits.unjoinedTimeoutSeconds));
+  gameLimits.roundSeconds = std::clamp(envInt(fileEnv, "ROUND_SECONDS", gameLimits.roundSeconds), 5, 3600);
+  gameLimits.intermissionSeconds = std::clamp(envInt(fileEnv, "INTERMISSION_SECONDS", gameLimits.intermissionSeconds), 2, 120);
   gameLimits.stalePlayerSeconds = std::max(1, envInt(fileEnv, "STALE_PLAYER_SECONDS", gameLimits.stalePlayerSeconds));
   gameLimits.resumeGraceSeconds = std::max(0, envInt(fileEnv, "RESUME_GRACE_SECONDS", gameLimits.resumeGraceSeconds));
   gameLimits.wsMessageBurst = std::max(1.0, envDouble(fileEnv, "WS_MESSAGE_BURST", gameLimits.wsMessageBurst));
   gameLimits.wsMessageRefillPerSecond = std::max(0.1, envDouble(fileEnv, "WS_MESSAGE_REFILL_PER_SECOND", gameLimits.wsMessageRefillPerSecond));
   gameLimits.maxInvalidMessagesPerConnection = static_cast<std::uint32_t>(std::max(1, envInt(fileEnv, "MAX_INVALID_MESSAGES_PER_CONNECTION", static_cast<int>(gameLimits.maxInvalidMessagesPerConnection))));
   gameLimits.benchmarkSourceIps = parseCsvList(envString(fileEnv, "BENCHMARK_SOURCE_IPS", ""));
+  for (std::string &ip : gameLimits.benchmarkSourceIps)
+    ip = arena::clientAddressKey(ip);
   gameLimits.benchmarkMaxPlayersPerRoom = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "BENCHMARK_MAX_PLAYERS_PER_ROOM", static_cast<int>(gameLimits.benchmarkMaxPlayersPerRoom))));
   gameLimits.benchmarkMaxConnectionsPerIp = static_cast<std::size_t>(std::max(1, envInt(fileEnv, "BENCHMARK_MAX_CONNECTIONS_PER_IP", static_cast<int>(gameLimits.benchmarkMaxConnectionsPerIp))));
   gameLimits.benchmarkWsMessageBurst = std::max(gameLimits.wsMessageBurst, envDouble(fileEnv, "BENCHMARK_WS_MESSAGE_BURST", gameLimits.benchmarkWsMessageBurst));
@@ -1127,7 +1257,7 @@ int runServer(bool migrateOnly)
   const unsigned count = std::max(1u, std::thread::hardware_concurrency());
   threads.reserve(count);
   for (unsigned i = 0; i < count; ++i)
-    threads.emplace_back([&ioc] { ioc.run(); });
+    threads.emplace_back([&ioc] { runNetworkThread(ioc); });
   for (auto &thread : threads)
     thread.join();
 
@@ -1150,6 +1280,8 @@ int main(int argc, char **argv)
       std::cerr << "usage: vix-arena [--migrate-only]\n";
       return 2;
     }
+    // libpq has no connect timeout by default; an explicit setting still wins.
+    setenv("PGCONNECT_TIMEOUT", "5", 0);
     return runServer(migrateOnly);
   }
   catch (const std::exception &e)

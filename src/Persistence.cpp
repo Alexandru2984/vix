@@ -154,7 +154,7 @@ namespace arena
     cv_.notify_one();
   }
 
-  nlohmann::json PersistenceStore::leaderboardJson(std::size_t limit, const std::string &roomCode) const
+  nlohmann::json PersistenceStore::leaderboardJson(std::size_t limit, const std::string &roomCode, int days) const
   {
     nlohmann::json result = {
         {"service", "vix-arena"},
@@ -169,7 +169,8 @@ namespace arena
     {
       pqxx::connection &connection = readConnectionLocked();
       pqxx::read_transaction tx(connection);
-      const auto sql = roomCode.empty() ? R"sql(
+      // `days` is one of a few fixed windows and never carries client text.
+      const std::string sql = std::string(R"sql(
 SELECT
   name,
   count(*)::BIGINT AS rounds,
@@ -180,21 +181,8 @@ SELECT
   to_char(max(ended_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last_played_at
 FROM vix_match_players
 WHERE NOT is_bot
-GROUP BY name
-ORDER BY wins DESC, best_score DESC, total_score DESC, name ASC
-LIMIT $1
-)sql"
-                                        : R"sql(
-SELECT
-  name,
-  count(*)::BIGINT AS rounds,
-  count(*) FILTER (WHERE is_winner)::BIGINT AS wins,
-  coalesce(sum(score), 0)::BIGINT AS total_score,
-  coalesce(max(score), 0)::INTEGER AS best_score,
-  coalesce(avg(score), 0)::DOUBLE PRECISION AS average_score,
-  to_char(max(ended_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last_played_at
-FROM vix_match_players
-WHERE NOT is_bot AND room_code = $2
+)sql") + (days > 0 ? " AND ended_at >= now() - interval '" + std::to_string(days) + " days'" : "") +
+                              (roomCode.empty() ? "" : " AND room_code = $2") + R"sql(
 GROUP BY name
 ORDER BY wins DESC, best_score DESC, total_score DESC, name ASC
 LIMIT $1
@@ -247,6 +235,8 @@ LIMIT $1
       const auto sql = roomCode.empty() ? R"sql(
 SELECT
   room_code,
+  mode,
+  map,
   round_number,
   to_char(ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS ended_at,
   winner_id,
@@ -260,6 +250,8 @@ LIMIT $1
                                         : R"sql(
 SELECT
   room_code,
+  mode,
+  map,
   round_number,
   to_char(ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS ended_at,
   winner_id,
@@ -291,6 +283,8 @@ LIMIT $1
         }
         result["matches"].push_back({
             {"room", row["room_code"].c_str()},
+            {"mode", row["mode"].c_str()},
+            {"map", row["map"].c_str()},
             {"round", row["round_number"].as<std::uint64_t>()},
             {"endedAt", endedAt},
             {"winner", {
@@ -317,6 +311,9 @@ LIMIT $1
     if (!readConnection_ || !readConnection_->is_open())
     {
       readConnection_ = std::make_unique<pqxx::connection>(databaseUrl_);
+      // Reads run on network threads; a stuck query must not pin them.
+      pqxx::nontransaction tx(*readConnection_);
+      tx.exec("SET statement_timeout = '3s'");
     }
     return *readConnection_;
   }
@@ -471,8 +468,8 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
         R"sql(
 INSERT INTO vix_matches (
   room_code, round_number, ended_at, winner_id, winner_name, winner_score, duration_seconds,
-  human_players, bot_players, total_players, participant_count, participants
-) VALUES ($1, $2, $3::timestamptz, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+  human_players, bot_players, total_players, participant_count, participants, mode, map
+) VALUES ($1, $2, $3::timestamptz, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14)
 RETURNING id
 )sql",
         record.roomCode,
@@ -486,7 +483,9 @@ RETURNING id
         botPlayers,
         humanPlayers + botPlayers,
         static_cast<int>(record.participants.size()),
-        participantsJson(record).dump());
+        participantsJson(record).dump(),
+        record.mode,
+        record.map);
 
     if (inserted.empty())
     {
@@ -509,8 +508,10 @@ INSERT INTO vix_match_players (
           record.endedAt,
           participant.id,
           participant.name,
-          participant.bot,
-          participant.winner,
+          // As 0 or 1: a libpqxx built as C++17 (Ubuntu 24.04) lacks a symbol
+          // that its headers need to convert bool in C++20.
+          static_cast<int>(participant.bot),
+          static_cast<int>(participant.winner),
           participant.score,
           participant.orbPickups,
           participant.powerups,

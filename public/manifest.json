@@ -1,44 +1,23 @@
 {
   "name": "VixArena",
   "short_name": "VixArena",
-  "description": "Real-time C++ multiplayer arena with canvas gameplay, WebSocket state sync, rooms, bots, hazards, and chat.",
+  "description": "Free three-minute multiplayer matches: collect balls, dash into rivals, steal the crown.",
   "id": "/?source=pwa",
   "start_url": "/?source=pwa",
   "scope": "/",
   "display": "standalone",
-  "display_override": ["window-controls-overlay", "standalone", "browser"],
-  "background_color": "#090b10",
-  "theme_color": "#090b10",
+  "background_color": "#2b3ff2",
+  "theme_color": "#2b3ff2",
   "orientation": "any",
-  "categories": ["games", "entertainment", "developer"],
+  "categories": ["games", "entertainment"],
   "icons": [
-    {
-      "src": "/icons/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
-    },
-    {
-      "src": "/icons/maskable.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "maskable"
-    }
+    { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
-    {
-      "name": "Open public arena",
-      "short_name": "Public",
-      "description": "Join the public VixArena room.",
-      "url": "/?room=public",
-      "icons": [{ "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
-    },
-    {
-      "name": "Stats",
-      "short_name": "Stats",
-      "description": "View live arena stats and leaderboard.",
-      "url": "/stats",
-      "icons": [{ "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
-    }
+    { "name": "Crown", "url": "/?room=public-crown", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Teams", "url": "/?room=public-teams", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
   ]
 }

@@ -12,137 +12,14 @@
 #include <unordered_map>
 #include <utility>
 
+#include "GameInternal.hpp"
 #include "Protocol.hpp"
 #include "Utils.hpp"
 #include "Validation.hpp"
 
 namespace arena
 {
-  namespace
-  {
-    bool jsonBool(const nlohmann::json &j, const char *key)
-    {
-      return j.contains(key) && j.at(key).is_boolean() && j.at(key).get<bool>();
-    }
-
-    template <typename Clock>
-    std::int64_t remainingMs(std::chrono::time_point<Clock> until, std::chrono::time_point<Clock> now)
-    {
-      return std::max<std::int64_t>(
-          0,
-          std::chrono::duration_cast<std::chrono::milliseconds>(until - now).count());
-    }
-
-    double distanceSq(double ax, double ay, double bx, double by)
-    {
-      const double dx = ax - bx;
-      const double dy = ay - by;
-      return dx * dx + dy * dy;
-    }
-
-    std::uint64_t percentile(std::vector<std::uint64_t> values, double p)
-    {
-      if (values.empty())
-      {
-        return 0;
-      }
-      std::sort(values.begin(), values.end());
-      const auto index = static_cast<std::size_t>(std::ceil((p / 100.0) * static_cast<double>(values.size())) - 1.0);
-      return values[std::min(index, values.size() - 1)];
-    }
-
-    void appendMetric(std::ostringstream &out, const char *name, const char *help, const char *type, std::uint64_t value)
-    {
-      out << "# HELP " << name << ' ' << help << '\n';
-      out << "# TYPE " << name << ' ' << type << '\n';
-      out << name << ' ' << value << '\n';
-    }
-
-    bool jsonArrayContainsString(const nlohmann::json &array, std::string_view value)
-    {
-      if (!array.is_array())
-      {
-        return false;
-      }
-      return std::any_of(array.begin(), array.end(), [&](const nlohmann::json &item)
-                         { return item.is_string() && item.get<std::string>() == value; });
-    }
-
-    std::uint64_t jsonUInt(const nlohmann::json &object, const char *key)
-    {
-      if (!object.contains(key))
-      {
-        return 0;
-      }
-      const auto &value = object.at(key);
-      if (value.is_number_unsigned())
-      {
-        return value.get<std::uint64_t>();
-      }
-      if (value.is_number_integer())
-      {
-        const auto signedValue = value.get<std::int64_t>();
-        return signedValue > 0 ? static_cast<std::uint64_t>(signedValue) : 0;
-      }
-      return 0;
-    }
-
-    int jsonInt(const nlohmann::json &object, const char *key)
-    {
-      if (!object.contains(key) || !object.at(key).is_number_integer())
-      {
-        return 0;
-      }
-      return object.at(key).get<int>();
-    }
-
-    nlohmann::json collectionDelta(const nlohmann::json &current, const nlohmann::json &previous)
-    {
-      std::unordered_map<std::string, nlohmann::json> previousById;
-      if (previous.is_array())
-      {
-        for (const auto &item : previous)
-        {
-          if (item.contains("id") && item["id"].is_string())
-          {
-            previousById[item["id"].get<std::string>()] = item;
-          }
-        }
-      }
-
-      nlohmann::json upserts = nlohmann::json::array();
-      std::unordered_map<std::string, bool> currentIds;
-      if (current.is_array())
-      {
-        for (const auto &item : current)
-        {
-          if (!item.contains("id") || !item["id"].is_string())
-          {
-            continue;
-          }
-          const std::string id = item["id"].get<std::string>();
-          currentIds[id] = true;
-          const auto previousIt = previousById.find(id);
-          if (previousIt == previousById.end() || previousIt->second != item)
-          {
-            upserts.push_back(item);
-          }
-        }
-      }
-
-      nlohmann::json removed = nlohmann::json::array();
-      for (const auto &[id, _] : previousById)
-      {
-        if (!currentIds.contains(id))
-        {
-          removed.push_back(id);
-        }
-      }
-
-      return {{"upserts", upserts}, {"removed", removed}};
-    }
-
-  }
+  using namespace detail;
 
   GameServer::GameServer(std::filesystem::path dataDir, std::string databaseUrl, std::filesystem::path migrationsDir)
       : GameServer(std::move(dataDir), std::move(databaseUrl), std::move(migrationsDir), Limits{})
@@ -224,20 +101,30 @@ namespace arena
       ++totalRejectedConnections_;
       return false;
     }
-    const std::string ip = session ? session->remoteAddress : "";
-    if (!ip.empty() && connectionsByIp_[ip] >= maxConnectionsForIpLocked(ip))
+    session->addressKey = clientAddressKey(session->remoteAddress);
+    const std::string &key = session->addressKey;
+    const auto now = std::chrono::steady_clock::now();
+    if (!key.empty())
     {
-      ++totalRejectedConnections_;
-      return false;
+      const auto known = addresses_.find(key);
+      if (known != addresses_.end() && known->second.connections >= maxConnectionsForIpLocked(key))
+      {
+        ++totalRejectedConnections_;
+        return false;
+      }
+      AddressState &address = known != addresses_.end()
+                                  ? known->second
+                                  : addresses_.emplace(key, AddressState{0, addressChatBurst_, now}).first->second;
+      ++address.connections;
     }
 
-    if (!ip.empty())
-    {
-      ++connectionsByIp_[ip];
-    }
     SessionAbuseState abuse;
-    abuse.messageTokens = wsMessageBurstForIpLocked(ip);
-    abuse.lastRefill = std::chrono::steady_clock::now();
+    abuse.messageTokens = wsMessageBurstForIpLocked(key);
+    abuse.lastRefill = now;
+    abuse.lastChat = now - std::chrono::seconds(10);
+    abuse.joinTokens = joinBurst_;
+    abuse.lastJoinRefill = now;
+    abuse.idleSince = now;
     sessionAbuse_[session.get()] = abuse;
     ++totalConnections_;
     return true;
@@ -246,79 +133,73 @@ namespace arena
   void GameServer::onClose(ClientConnection *session)
   {
     nlohmann::json left;
-    bool hasLeft = false;
     std::string roomCode = "public";
 
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      auto it = sessionToPlayer_.find(session);
       // Failed handshakes and refused connections were never registered.
       // Their teardown must not free a slot belonging to another connection.
       if (sessionAbuse_.erase(session) == 0)
         return;
-      if (session && !session->remoteAddress.empty())
+      if (const auto address = addresses_.find(session->addressKey); address != addresses_.end() && --address->second.connections == 0)
       {
-        auto ipIt = connectionsByIp_.find(session->remoteAddress);
-        if (ipIt != connectionsByIp_.end())
-        {
-          if (ipIt->second > 1)
-          {
-            --ipIt->second;
-          }
-          else
-          {
-            connectionsByIp_.erase(ipIt);
-          }
-        }
+        addresses_.erase(address);
       }
+
+      sessionProtocol_.erase(session);
+      spectators_.erase(session);
+      const auto it = sessionToPlayer_.find(session);
       if (it == sessionToPlayer_.end())
       {
-        // Spectators have no player record; drop their bookkeeping so they
-        // stop receiving snapshots and free the room's spectator slot.
-        if (spectators_.erase(session) > 0)
-        {
-          sessionProtocol_.erase(session);
-        }
         return;
       }
-      else
+
+      const std::string id = it->second;
+      sessionToPlayer_.erase(it);
+      if (const auto playerIt = players_.find(id); playerIt != players_.end())
       {
-        const std::string id = it->second;
-        sessionToPlayer_.erase(it);
-        sessionProtocol_.erase(session);
-        auto playerIt = players_.find(id);
-        if (playerIt != players_.end())
+        roomCode = playerIt->second.roomCode;
+        if (limits_.resumeGraceSeconds > 0)
         {
-          roomCode = playerIt->second.roomCode;
-          if (limits_.resumeGraceSeconds > 0)
-          {
-            // Keep the player record around so a reconnect with the
-            // resume token can reclaim it; cleanup removes it after
-            // the grace period expires.
-            detachPlayerLocked(playerIt->second, std::chrono::steady_clock::now());
-          }
-          else
-          {
-            players_.erase(playerIt);
-          }
+          // Keep the player record around so a reconnect with the resume
+          // token can reclaim it; cleanup removes it after the grace period.
+          const std::string ownerKey = playerIt->second.ownerKey;
+          detachPlayerLocked(playerIt->second, std::chrono::steady_clock::now());
+          trimDetachedForOwnerLocked(ownerKey);
         }
-        left = {{"type", "player_left"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", id}, {"room", roomCode}};
-        hasLeft = true;
-        if (humanCountLocked(roomCode) == 0)
+        else
         {
-          removeBotsLocked(roomCode);
-          pruneEmptyRoomLocked(roomCode);
+          erasePlayerLocked(playerIt);
         }
+      }
+      left = {{"type", "player_left"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", id}, {"room", roomCode}};
+      if (humanCountLocked(roomCode) == 0)
+      {
+        removeBotsLocked(roomCode);
+        pruneEmptyRoomLocked(roomCode);
       }
     }
 
-    if (hasLeft)
-    {
-      broadcastRoom(roomCode, left);
-    }
+    broadcastRoom(roomCode, left);
   }
 
   void GameServer::onMessage(ClientConnection *session, const std::string &payload)
+  {
+    // Runs on a network thread: an escaping exception would end the process
+    // for every player, so a failing message only costs its own connection.
+    try
+    {
+      dispatchMessage(session, payload);
+    }
+    catch (const std::exception &e)
+    {
+      ++totalProtocolViolations_;
+      std::cerr << "message handling failed: " << e.what() << '\n';
+      closeSession(session, "internal error");
+    }
+  }
+
+  void GameServer::dispatchMessage(ClientConnection *session, const std::string &payload)
   {
     ++totalMessagesReceived_;
     totalMessageBytesReceived_ += payload.size();
@@ -385,6 +266,14 @@ namespace arena
     {
       handleAbility(session, message);
     }
+    else if (type == "emote")
+    {
+      handleEmote(session, message);
+    }
+    else if (type == "vote")
+    {
+      handleVote(session, message);
+    }
     else if (type == "resync")
     {
       handleResync(session);
@@ -410,7 +299,7 @@ namespace arena
 
     const auto now = std::chrono::steady_clock::now();
     SessionAbuseState &abuse = it->second;
-    const std::string ip = session ? session->remoteAddress : "";
+    const std::string ip = session ? session->addressKey : "";
     const std::chrono::duration<double> elapsed = now - abuse.lastRefill;
     abuse.lastRefill = now;
     const double burst = wsMessageBurstForIpLocked(ip);
@@ -495,252 +384,385 @@ namespace arena
     }
   }
 
-  void GameServer::handleJoin(ClientConnection *session, const nlohmann::json &message)
+  bool GameServer::consumeJoinTokenLocked(SessionAbuseState &abuse) const
   {
-    std::string requested;
-    if (message.contains("name") && message["name"].is_string())
+    const auto now = std::chrono::steady_clock::now();
+    const std::chrono::duration<double> elapsed = now - abuse.lastJoinRefill;
+    abuse.lastJoinRefill = now;
+    abuse.joinTokens = std::min(joinBurst_, abuse.joinTokens + elapsed.count() * joinRefillPerSecond_);
+    if (abuse.joinTokens < 1.0)
     {
-      requested = message["name"].get<std::string>();
+      return false;
     }
-    std::string roomCode = "public";
-    if (message.contains("room") && message["room"].is_string())
+    abuse.joinTokens -= 1.0;
+    return true;
+  }
+
+  bool GameServer::consumeChatTokenLocked(const std::string &addressKey)
+  {
+    const auto it = addresses_.find(addressKey);
+    if (it == addresses_.end() || benchmarkSourceLocked(addressKey))
     {
-      roomCode = sanitizeRoomCode(message["room"].get<std::string>());
+      return true;
     }
-    std::string resumeToken;
-    if (message.contains("resume") && message["resume"].is_string())
+    AddressState &address = it->second;
+    const auto now = std::chrono::steady_clock::now();
+    const std::chrono::duration<double> elapsed = now - address.lastChatRefill;
+    address.lastChatRefill = now;
+    address.chatTokens = std::min(addressChatBurst_, address.chatTokens + elapsed.count() * addressChatRefillPerSecond_);
+    if (address.chatTokens < 1.0)
     {
-      resumeToken = message["resume"].get<std::string>();
-      if (resumeToken.size() > 64)
+      return false;
+    }
+    address.chatTokens -= 1.0;
+    return true;
+  }
+
+  nlohmann::json GameServer::attachSnapshotLocked(ClientConnection *session, const std::string &roomCode)
+  {
+    nlohmann::json snapshot = snapshotLocked(currentTick_, nextSnapshotId_++, roomCode);
+    if (const auto state = sessionProtocol_.find(session); state != sessionProtocol_.end())
+    {
+      state->second.lastSnapshotId = snapshot.value("snapshotId", 0ULL);
+      state->second.lastSnapshot = std::make_shared<const nlohmann::json>(snapshot);
+    }
+    return snapshot;
+  }
+
+  std::vector<nlohmann::json> GameServer::chatHistoryLocked(const std::string &roomCode) const
+  {
+    const auto it = chatHistoryByRoom_.find(roomCode);
+    return it == chatHistoryByRoom_.end() ? std::vector<nlohmann::json>{} : std::vector<nlohmann::json>(it->second.begin(), it->second.end());
+  }
+
+  void GameServer::trimDetachedForOwnerLocked(const std::string &ownerKey)
+  {
+    if (ownerKey.empty())
+    {
+      return;
+    }
+    // A client may hold as many slots, live or detached, as it may hold
+    // connections. Beyond that its oldest disconnected players are released.
+    const std::size_t budget = maxConnectionsForIpLocked(ownerKey);
+    while (true)
+    {
+      std::size_t held = 0;
+      auto oldest = players_.end();
+      for (auto it = players_.begin(); it != players_.end(); ++it)
       {
-        resumeToken.clear();
+        if (it->second.bot || it->second.ownerKey != ownerKey)
+        {
+          continue;
+        }
+        ++held;
+        if (it->second.detached() && (oldest == players_.end() || it->second.disconnectedAt < oldest->second.disconnectedAt))
+        {
+          oldest = it;
+        }
+      }
+      if (held <= budget || oldest == players_.end())
+      {
+        return;
+      }
+      const std::string roomCode = oldest->second.roomCode;
+      erasePlayerLocked(oldest);
+      if (humanCountLocked(roomCode) == 0)
+      {
+        removeBotsLocked(roomCode);
+        pruneEmptyRoomLocked(roomCode);
       }
     }
-    const bool spectate = jsonBool(message, "spectate");
+  }
 
-    std::vector<nlohmann::json> history;
-    nlohmann::json welcome;
+  bool GameServer::evictOldestDetachedLocked(const std::string &roomCode)
+  {
+    auto oldest = players_.end();
+    for (auto it = players_.begin(); it != players_.end(); ++it)
+    {
+      if (!it->second.bot && it->second.roomCode == roomCode && it->second.detached() &&
+          (oldest == players_.end() || it->second.disconnectedAt < oldest->second.disconnectedAt))
+      {
+        oldest = it;
+      }
+    }
+    if (oldest == players_.end())
+    {
+      return false;
+    }
+    erasePlayerLocked(oldest);
+    return true;
+  }
+
+  bool GameServer::evictAbandonedRoomLocked(const std::string &ownerKey)
+  {
+    for (const auto &[code, room] : rooms_)
+    {
+      if (officialRoomMode(code) || (!ownerKey.empty() && room.ownerKey != ownerKey) || spectatorCountLocked(code) > 0)
+      {
+        continue;
+      }
+      const bool live = std::any_of(players_.begin(), players_.end(), [&code](const auto &entry)
+                                    { return !entry.second.bot && entry.second.roomCode == code && !entry.second.detached(); });
+      if (live)
+      {
+        continue;
+      }
+      const std::string abandoned = code;
+      erasePlayersLocked([&abandoned](const Player &player)
+                         { return player.roomCode == abandoned; });
+      pruneEmptyRoomLocked(abandoned);
+      return true;
+    }
+    return false;
+  }
+
+  std::string GameServer::roomAdmissionErrorLocked(const std::string &roomCode, const std::string &ownerKey)
+  {
+    if (humanCountLocked(roomCode) >= maxPlayersForIpLocked(ownerKey) && !evictOldestDetachedLocked(roomCode))
+    {
+      return "arena full";
+    }
+    if (rooms_.contains(roomCode) || officialRoomMode(roomCode))
+    {
+      return {};
+    }
+    if (!ownerKey.empty() && !benchmarkSourceLocked(ownerKey))
+    {
+      const auto owned = static_cast<std::size_t>(std::count_if(rooms_.begin(), rooms_.end(), [&ownerKey](const auto &entry)
+                                                               { return entry.second.ownerKey == ownerKey; }));
+      if (owned >= limits_.maxRoomsPerIp && !evictAbandonedRoomLocked(ownerKey))
+      {
+        return "too many rooms from your network";
+      }
+    }
+    if (!canCreateRoomLocked(roomCode) && !evictAbandonedRoomLocked())
+    {
+      return "too many active rooms";
+    }
+    return {};
+  }
+
+  std::string GameServer::uniqueNameLocked(const std::string &requested, const std::string &roomCode, std::uint64_t number) const
+  {
+    std::string base = sanitizeDisplayName(requested);
+    if (base.empty() || isReservedDisplayName(base))
+    {
+      base = makeGuestName(number);
+    }
+    const auto taken = [&](const std::string &candidate)
+    {
+      return std::any_of(players_.begin(), players_.end(), [&](const auto &entry)
+                         { return entry.second.roomCode == roomCode && equalsIgnoreAsciiCase(entry.second.name, candidate); });
+    };
+    std::string name = base;
+    for (int suffix = 2; taken(name); ++suffix)
+    {
+      const std::string tail = " " + std::to_string(suffix);
+      name = sanitizeDisplayName(truncateUtf8(base, maxNameLength - tail.size())) + tail;
+    }
+    return name;
+  }
+
+  void GameServer::handleJoin(ClientConnection *session, const nlohmann::json &message)
+  {
+    const auto stringField = [&message](const char *key)
+    {
+      return message.contains(key) && message[key].is_string() ? message[key].get<std::string>() : std::string{};
+    };
+    const std::string requestedName = stringField("name");
+    const std::string requestedRoom = stringField("room");
+    std::string roomCode = requestedRoom.empty() ? "public" : sanitizeRoomCode(requestedRoom);
+    std::string resumeToken = stringField("resume");
+    if (resumeToken.size() > 64)
+    {
+      resumeToken.clear();
+    }
+    const bool spectate = jsonBool(message, "spectate");
+    // Cosmetics and mode are picked from closed lists; anything else is ignored.
+    const std::string requestedSkin = stringField("skin");
+    const GameMode requestedMode = modeFromId(stringField("mode")).value_or(GameMode::Rush);
+    std::optional<std::size_t> requestedColor;
+    if (message.contains("color") && message["color"].is_number_unsigned() && message["color"].get<std::uint64_t>() < playerColors.size())
+    {
+      requestedColor = message["color"].get<std::size_t>();
+    }
+
+    ClientProtocolState protocolState;
+    if (message.contains("protocolVersion") && message["protocolVersion"].is_number_integer())
+    {
+      protocolState.version = message["protocolVersion"].get<int>();
+    }
+    protocolState.supportsSnapshotDelta = protocolState.version >= protocolVersion && message.contains("supports") &&
+                                          jsonArrayContainsString(message["supports"], protocolFeatureSnapshotDelta);
+
+    nlohmann::json welcome = {
+        {"type", "welcome"},
+        {"protocolVersion", protocolVersion},
+        {"serverTimeMs", unixTimeMs()},
+        {"features", nlohmann::json::array({std::string(protocolFeatureSnapshotDelta)})},
+        // What a client needs to predict its own movement between snapshots.
+        {"rules", {
+                      {"playerRadius", World::playerRadius},
+                      {"speed", playerSpeed_},
+                      {"boostMultiplier", speedBoostMultiplier_},
+                      {"frostMultiplier", frostMultiplier_},
+                      {"crownMultiplier", crownHolderMultiplier_},
+                      {"magnetRadius", magnetRadius_},
+                      {"dashDistance", dashDistance_},
+                      {"dashCooldownMs", dashCooldownMs_},
+                      {"shieldCooldownMs", shieldCooldownMs_},
+                      {"magnetCooldownMs", magnetCooldownMs_},
+                  }},
+        {"maps", nlohmann::json::array()}};
+    for (const World &world : World::maps())
+    {
+      welcome["maps"].push_back(worldSummary(world));
+    }
+    std::string error;
     nlohmann::json joined;
-    nlohmann::json snapshot;
-    bool newPlayer = false;
 
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      const auto existing = sessionToPlayer_.find(session);
-      if (existing != sessionToPlayer_.end())
+      const auto abuseIt = sessionAbuse_.find(session);
+      if (abuseIt == sessionAbuse_.end())
       {
-        const auto pit = players_.find(existing->second);
-        if (pit != players_.end())
+        return;
+      }
+      const auto now = std::chrono::steady_clock::now();
+      const auto existing = sessionToPlayer_.find(session);
+      const auto current = existing == sessionToPlayer_.end() ? players_.end() : players_.find(existing->second);
+
+      if (current != players_.end())
+      {
+        // Repeated joins on a connection that already plays are a no-op.
+        roomCode = current->second.roomCode;
+        welcome["id"] = current->second.id;
+      }
+      else if (spectate)
+      {
+        if (!spectators_.contains(session) && spectatorCountLocked(roomCode) >= limits_.maxPlayersPerRoom)
         {
-          welcome = {
-              {"type", "welcome"},
-              {"protocolVersion", protocolVersion},
-              {"serverTimeMs", unixTimeMs()},
-              {"id", pit->second.id},
-              {"room", pit->second.roomCode},
-              {"features", nlohmann::json::array({std::string(protocolFeatureSnapshotDelta)})},
-              {"world", worldSummary(world_)}};
-          snapshot = snapshotLocked(currentTick_, nextSnapshotId_++, pit->second.roomCode);
-          auto state = sessionProtocol_.find(session);
-          if (state != sessionProtocol_.end())
-          {
-            state->second.lastSnapshotId = snapshot.value("snapshotId", 0ULL);
-            state->second.lastSnapshot = std::make_shared<const nlohmann::json>(snapshot);
-          }
-          auto historyIt = chatHistoryByRoom_.find(pit->second.roomCode);
-          if (historyIt != chatHistoryByRoom_.end())
-            history.assign(historyIt->second.begin(), historyIt->second.end());
+          error = "too many spectators";
+        }
+        else
+        {
+          spectators_[session] = session->weak_from_this();
+          sessionProtocol_[session] = protocolState;
+          session->roomCode = roomCode;
+          welcome["spectator"] = true;
         }
       }
       else
       {
-        ClientProtocolState protocolState;
-        if (message.contains("protocolVersion") && message["protocolVersion"].is_number_integer())
-        {
-          protocolState.version = message["protocolVersion"].get<int>();
-        }
-        if (message.contains("supports"))
-        {
-          protocolState.supportsSnapshotDelta = protocolState.version >= protocolVersion &&
-                                                jsonArrayContainsString(message["supports"], protocolFeatureSnapshotDelta);
-        }
-
-        if (spectate)
-        {
-          if (spectatorCountLocked(roomCode) >= limits_.maxPlayersPerRoom)
-          {
-            welcome = errorMessage("too many spectators");
-          }
-          else
-          {
-            spectators_[session] = session->weak_from_this();
-            sessionProtocol_[session] = protocolState;
-            session->roomCode = roomCode;
-            welcome = {
-                {"type", "welcome"},
-                {"protocolVersion", protocolVersion},
-                {"serverTimeMs", unixTimeMs()},
-                {"spectator", true},
-                {"room", roomCode},
-                {"features", nlohmann::json::array({std::string(protocolFeatureSnapshotDelta)})},
-                {"world", worldSummary(world_)}};
-            snapshot = snapshotLocked(currentTick_, nextSnapshotId_++, roomCode);
-            if (auto state = sessionProtocol_.find(session); state != sessionProtocol_.end())
-            {
-              state->second.lastSnapshotId = snapshot.value("snapshotId", 0ULL);
-              state->second.lastSnapshot = std::make_shared<const nlohmann::json>(snapshot);
-            }
-            auto historyIt = chatHistoryByRoom_.find(roomCode);
-            if (historyIt != chatHistoryByRoom_.end())
-              history.assign(historyIt->second.begin(), historyIt->second.end());
-          }
-        }
-        else
-        {
-        // A spectator can promote itself to a player with a plain join.
-        spectators_.erase(session);
-
-        Player *resumable = nullptr;
+        Player *player = nullptr;
         if (!resumeToken.empty())
         {
           for (auto &[_, candidate] : players_)
           {
             if (!candidate.bot && candidate.detached() && candidate.roomCode == roomCode && candidate.resumeToken == resumeToken)
             {
-              resumable = &candidate;
+              player = &candidate;
               break;
             }
           }
         }
 
-        if (resumable != nullptr)
+        const bool resumed = player != nullptr;
+        if (!resumed)
         {
-          const auto now = std::chrono::steady_clock::now();
-          resumable->session = session->shared_from_this();
-          resumable->disconnectedAt = {};
-          resumable->lastSeen = now;
-          resumable->lastInput = now;
-          resumable->input = {};
-          sessionToPlayer_[session] = resumable->id;
+          if (!consumeJoinTokenLocked(abuseIt->second))
+          {
+            ++totalRateLimitRejects_;
+            error = "joining too fast";
+          }
+          else
+          {
+            error = roomAdmissionErrorLocked(roomCode, session->addressKey);
+          }
+        }
+
+        if (error.empty())
+        {
+          if (!resumed)
+          {
+            const std::uint64_t n = nextPlayerNumber_++;
+            const bool createdRoom = !rooms_.contains(roomCode);
+            RoomState &room = roomStateLocked(roomCode);
+            if (createdRoom && !officialRoomMode(roomCode))
+            {
+              room.mode = requestedMode;
+              room.ownerKey = session->addressKey;
+            }
+            const auto [x, y] = worldFor(room).randomSpawn(rng_);
+            Player fresh;
+            fresh.id = makePlayerId(n);
+            fresh.name = uniqueNameLocked(requestedName, roomCode, n);
+            fresh.team = room.mode == GameMode::Teams ? balancedTeamLocked(roomCode, false) : -1;
+            fresh.color = fresh.team >= 0 ? std::string(teamColors[static_cast<std::size_t>(fresh.team)])
+                          : requestedColor ? std::string(playerColors[*requestedColor])
+                                           : randomColor();
+            if (listContains(playerSkins, requestedSkin))
+            {
+              fresh.skin = requestedSkin;
+            }
+            fresh.resumeToken = makeResumeToken();
+            fresh.roomCode = roomCode;
+            fresh.x = x;
+            fresh.y = y;
+            player = &(players_[fresh.id] = std::move(fresh));
+          }
+          // A spectator can promote itself to a player with a plain join.
+          spectators_.erase(session);
+          player->session = session->shared_from_this();
+          player->ownerKey = session->addressKey;
+          player->disconnectedAt = {};
+          player->lastSeen = now;
+          player->input = {};
+          sessionToPlayer_[session] = player->id;
           sessionProtocol_[session] = protocolState;
           session->roomCode = roomCode;
-          addEventLocked("join", resumable->name + " reconnected", roomCode);
+          addEventLocked(roomCode, {.type = resumed ? "rejoin" : "join",
+                                    .text = player->name + (resumed ? " reconnected" : " joined the arena"),
+                                    .actorId = player->id,
+                                    .actor = player->name});
 
-          welcome = {
-              {"type", "welcome"},
-              {"protocolVersion", protocolVersion},
-              {"serverTimeMs", unixTimeMs()},
-              {"id", resumable->id},
-              {"room", roomCode},
-              {"resumeToken", resumable->resumeToken},
-              {"resumed", true},
-              {"features", nlohmann::json::array({std::string(protocolFeatureSnapshotDelta)})},
-              {"world", worldSummary(world_)}};
-          joined = {{"type", "player_joined"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", resumable->id}, {"name", resumable->name}, {"room", roomCode}};
-          snapshot = snapshotLocked(currentTick_, nextSnapshotId_++, roomCode);
-          if (auto state = sessionProtocol_.find(session); state != sessionProtocol_.end())
+          welcome["id"] = player->id;
+          welcome["resumeToken"] = player->resumeToken;
+          if (resumed)
           {
-            state->second.lastSnapshotId = snapshot.value("snapshotId", 0ULL);
-            state->second.lastSnapshot = std::make_shared<const nlohmann::json>(snapshot);
+            welcome["resumed"] = true;
           }
-          auto historyIt = chatHistoryByRoom_.find(roomCode);
-          if (historyIt != chatHistoryByRoom_.end())
-            history.assign(historyIt->second.begin(), historyIt->second.end());
-          newPlayer = true;
+          joined = {{"type", "player_joined"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", player->id}, {"name", player->name}, {"room", roomCode}};
+          trimDetachedForOwnerLocked(session->addressKey);
+          // Inserts and erases players: `player` must not be used after this.
+          ensureBotsLocked(now);
         }
-        else if (humanCountLocked(roomCode) >= maxPlayersForIpLocked(session ? session->remoteAddress : ""))
-        {
-          welcome = errorMessage("arena full");
-          history.clear();
-          snapshot.clear();
-          newPlayer = false;
-        }
-        else if (!canCreateRoomLocked(roomCode))
-        {
-          welcome = errorMessage("too many active rooms");
-          history.clear();
-          snapshot.clear();
-          newPlayer = false;
-        }
-        else
-        {
-          const std::uint64_t n = nextPlayerNumber_++;
-          std::string name = sanitizeDisplayName(requested);
-          if (name.empty())
-          {
-            name = makeGuestName(n);
-          }
+      }
 
-          auto [x, y] = world_.randomSpawn(rng_);
-          Player player;
-          player.id = makePlayerId(n);
-          player.name = name;
-          player.color = randomColor();
-          player.resumeToken = makeResumeToken();
-          player.roomCode = roomCode;
-          player.x = x;
-          player.y = y;
-          player.bot = false;
-          player.session = session->shared_from_this();
-          player.lastSeen = std::chrono::steady_clock::now();
-          player.lastInput = player.lastSeen - std::chrono::seconds(1);
-          player.lastChat = player.lastSeen - std::chrono::seconds(10);
-          player.speedBoostUntil = player.lastSeen;
-          player.dashReadyAt = player.lastSeen;
-          player.shieldUntil = player.lastSeen;
-          player.shieldReadyAt = player.lastSeen;
-          player.magnetUntil = player.lastSeen;
-          player.magnetReadyAt = player.lastSeen;
-
-          const std::string id = player.id;
-          const std::string playerName = player.name;
-          const std::string playerResumeToken = player.resumeToken;
-          sessionToPlayer_[session] = id;
-          sessionProtocol_[session] = protocolState;
-          players_[id] = std::move(player);
-          session->roomCode = roomCode;
-          addEventLocked("join", playerName + " joined the arena", roomCode);
-          ensureBotsLocked(std::chrono::steady_clock::now());
-
-          welcome = {
-              {"type", "welcome"},
-              {"protocolVersion", protocolVersion},
-              {"serverTimeMs", unixTimeMs()},
-              {"id", id},
-              {"room", roomCode},
-              {"resumeToken", playerResumeToken},
-              {"features", nlohmann::json::array({std::string(protocolFeatureSnapshotDelta)})},
-              {"world", worldSummary(world_)}};
-          joined = {{"type", "player_joined"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", id}, {"name", playerName}, {"room", roomCode}};
-          snapshot = snapshotLocked(currentTick_, nextSnapshotId_++, roomCode);
-          if (auto state = sessionProtocol_.find(session); state != sessionProtocol_.end())
-          {
-            state->second.lastSnapshotId = snapshot.value("snapshotId", 0ULL);
-            state->second.lastSnapshot = std::make_shared<const nlohmann::json>(snapshot);
-          }
-          auto historyIt = chatHistoryByRoom_.find(roomCode);
-          if (historyIt != chatHistoryByRoom_.end())
-            history.assign(historyIt->second.begin(), historyIt->second.end());
-          newPlayer = true;
+      if (error.empty())
+      {
+        welcome["room"] = roomCode;
+        const RoomState *room = std::as_const(*this).roomStateLocked(roomCode);
+        const RoomState vacant;
+        welcome["world"] = worldSummary(worldFor(room ? *room : vacant));
+        welcome["mode"] = modeId(room ? room->mode : officialRoomMode(roomCode).value_or(GameMode::Rush));
+        // Queued under the lock, which does not block: otherwise the simulation
+        // could send a delta before the snapshot that it is based on.
+        send(session, welcome);
+        if (const auto history = chatHistoryLocked(roomCode); !history.empty())
+        {
+          send(session, {{"type", "chat_history"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"messages", history}});
         }
-        }
+        send(session, attachSnapshotLocked(session, roomCode));
       }
     }
 
-    if (!welcome.empty())
+    if (!error.empty())
     {
-      send(session, welcome);
-      if (!history.empty())
-      {
-        send(session, {{"type", "chat_history"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"messages", history}});
-      }
-      if (!snapshot.empty())
-      {
-        send(session, snapshot);
-      }
+      send(session, errorMessage(error));
+      return;
     }
-
-    if (newPlayer)
+    if (!joined.empty())
     {
       broadcastRoom(roomCode, joined);
     }
@@ -756,12 +778,19 @@ namespace arena
       if (it != sessionToPlayer_.end())
       {
         const std::string id = it->second;
-        players_.erase(id);
+        if (const auto player = players_.find(id); player != players_.end())
+        {
+          erasePlayerLocked(player);
+        }
         sessionToPlayer_.erase(it);
         left = {{"type", "player_left"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", id}, {"room", roomCode}};
       }
       spectators_.erase(session);
       sessionProtocol_.erase(session);
+      if (const auto abuse = sessionAbuse_.find(session); abuse != sessionAbuse_.end())
+      {
+        abuse->second.idleSince = std::chrono::steady_clock::now();
+      }
       if (humanCountLocked(roomCode) == 0)
         removeBotsLocked(roomCode);
       pruneEmptyRoomLocked(roomCode);
@@ -787,17 +816,22 @@ namespace arena
     }
 
     const auto now = std::chrono::steady_clock::now();
-    if (now - pit->second.lastInput < std::chrono::milliseconds(35))
+    // The per-connection token bucket already bounds the message rate. Dropping
+    // a close second input here would lose key releases and leave players
+    // running into walls.
+    PlayerInput &input = pit->second.input;
+    input.up = jsonBool(message, "up");
+    input.down = jsonBool(message, "down");
+    input.left = jsonBool(message, "left");
+    input.right = jsonBool(message, "right");
+    const auto axis = [&message](const char *key)
     {
-      ++totalRateLimitRejects_;
-      pit->second.lastSeen = now;
-      return;
-    }
-    pit->second.lastInput = now;
-    pit->second.input.up = jsonBool(message, "up");
-    pit->second.input.down = jsonBool(message, "down");
-    pit->second.input.left = jsonBool(message, "left");
-    pit->second.input.right = jsonBool(message, "right");
+      const auto it = message.find(key);
+      return it != message.end() && it->is_number() ? std::clamp(it->get<double>(), -1.0, 1.0) : 0.0;
+    };
+    input.analog = message.contains("ax") || message.contains("ay");
+    input.ax = axis("ax");
+    input.ay = axis("ay");
     if (message.contains("seq") && message["seq"].is_number_unsigned())
     {
       pit->second.input.seq = message["seq"].get<std::uint64_t>();
@@ -836,14 +870,17 @@ namespace arena
       }
 
       const auto now = std::chrono::steady_clock::now();
-      if (now - pit->second.lastChat < std::chrono::milliseconds(800))
+      const auto abuse = sessionAbuse_.find(session);
+      if (abuse == sessionAbuse_.end() ||
+          now - abuse->second.lastChat < std::chrono::milliseconds(chatCooldownMs_) ||
+          !consumeChatTokenLocked(session->addressKey))
       {
         ++totalRateLimitRejects_;
         send(session, errorMessage("chat rate limit"));
         return;
       }
 
-      pit->second.lastChat = now;
+      abuse->second.lastChat = now;
       pit->second.lastSeen = now;
       const std::string roomCode = pit->second.roomCode;
       outgoing = {
@@ -886,7 +923,7 @@ namespace arena
     }
 
     nlohmann::json pong = {{"type", "pong"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}};
-    if (message.contains("t"))
+    if (message.contains("t") && message["t"].is_number())
     {
       pong["t"] = message["t"];
     }
@@ -921,6 +958,11 @@ namespace arena
       Player &player = pit->second;
       const auto now = std::chrono::steady_clock::now();
       player.lastSeen = now;
+      if (roomStateLocked(player.roomCode).intermission)
+      {
+        // The round is already recorded; a dash must not move points now.
+        return;
+      }
 
       if (ability == "dash")
       {
@@ -932,7 +974,6 @@ namespace arena
         player.dashReadyAt = now + std::chrono::milliseconds(dashCooldownMs_);
         applyDashLocked(player, now);
         ++player.roundAbilitiesUsed;
-        addEventLocked("dash", player.name + " dashed", player.roomCode);
         outgoing = {{"type", "ability"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", player.id}, {"room", player.roomCode}, {"ability", "dash"}, {"timestamp", isoTimestampUtc()}};
         accepted = true;
       }
@@ -946,7 +987,6 @@ namespace arena
         player.shieldUntil = now + std::chrono::milliseconds(shieldDurationMs_);
         player.shieldReadyAt = now + std::chrono::milliseconds(shieldCooldownMs_);
         ++player.roundAbilitiesUsed;
-        addEventLocked("shield", player.name + " phased through obstacles", player.roomCode);
         outgoing = {{"type", "ability"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", player.id}, {"room", player.roomCode}, {"ability", "shield"}, {"timestamp", isoTimestampUtc()}};
         accepted = true;
       }
@@ -960,7 +1000,6 @@ namespace arena
         player.magnetUntil = now + std::chrono::milliseconds(magnetDurationMs_);
         player.magnetReadyAt = now + std::chrono::milliseconds(magnetCooldownMs_);
         ++player.roundAbilitiesUsed;
-        addEventLocked("magnet", player.name + " activated magnet", player.roomCode);
         outgoing = {{"type", "ability"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", player.id}, {"room", player.roomCode}, {"ability", "magnet"}, {"timestamp", isoTimestampUtc()}};
         accepted = true;
       }
@@ -977,30 +1016,86 @@ namespace arena
     }
   }
 
-  void GameServer::handleResync(ClientConnection *session)
+  Player *GameServer::sessionPlayerLocked(ClientConnection *session)
   {
-    nlohmann::json snapshot;
+    const auto id = sessionToPlayer_.find(session);
+    const auto player = id == sessionToPlayer_.end() ? players_.end() : players_.find(id->second);
+    if (player == players_.end())
+    {
+      return nullptr;
+    }
+    player->second.lastSeen = std::chrono::steady_clock::now();
+    return &player->second;
+  }
+
+  void GameServer::handleEmote(ClientConnection *session, const nlohmann::json &message)
+  {
+    const auto emote = message.find("emote");
+    if (emote == message.end() || !emote->is_string() || !listContains(emotes, emote->get_ref<const std::string &>()))
+    {
+      send(session, errorMessage("unknown emote"));
+      return;
+    }
+
+    nlohmann::json outgoing;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      auto sit = sessionToPlayer_.find(session);
-      if (sit == sessionToPlayer_.end())
+      const Player *player = sessionPlayerLocked(session);
+      const auto abuse = sessionAbuse_.find(session);
+      if (player == nullptr || abuse == sessionAbuse_.end())
       {
         return;
       }
-      auto pit = players_.find(sit->second);
-      if (pit == players_.end())
+      const auto now = std::chrono::steady_clock::now();
+      if (now - abuse->second.lastEmote < std::chrono::milliseconds(emoteCooldownMs_))
       {
+        ++totalRateLimitRejects_;
         return;
       }
-      pit->second.lastSeen = std::chrono::steady_clock::now();
-      snapshot = snapshotLocked(currentTick_, nextSnapshotId_++, pit->second.roomCode);
-      if (auto state = sessionProtocol_.find(session); state != sessionProtocol_.end())
+      abuse->second.lastEmote = now;
+      outgoing = {{"type", "emote"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"room", player->roomCode}, {"id", player->id}, {"emote", *emote}};
+    }
+    broadcastRoom(outgoing.at("room").get<std::string>(), outgoing);
+  }
+
+  void GameServer::handleVote(ClientConnection *session, const nlohmann::json &message)
+  {
+    const auto map = message.find("map");
+    if (map == message.end() || !map->is_string())
+    {
+      send(session, errorMessage("map must be a string"));
+      return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    Player *player = sessionPlayerLocked(session);
+    if (player == nullptr)
+    {
+      return;
+    }
+    const auto &options = roomStateLocked(player->roomCode).voteOptions;
+    if (const auto choice = std::find(options.begin(), options.end(), map->get_ref<const std::string &>()); choice != options.end())
+    {
+      player->mapVote = *choice;
+    }
+  }
+
+  void GameServer::handleResync(ClientConnection *session)
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Only attached clients (players and spectators alike) have a baseline.
+    if (!sessionProtocol_.contains(session))
+    {
+      return;
+    }
+    if (const auto sit = sessionToPlayer_.find(session); sit != sessionToPlayer_.end())
+    {
+      if (const auto pit = players_.find(sit->second); pit != players_.end())
       {
-        state->second.lastSnapshotId = snapshot.value("snapshotId", 0ULL);
-        state->second.lastSnapshot = std::make_shared<const nlohmann::json>(snapshot);
+        pit->second.lastSeen = std::chrono::steady_clock::now();
       }
     }
-    send(session, snapshot);
+    // Queued under the lock for the same reason as in handleJoin.
+    send(session, attachSnapshotLocked(session, session->roomCode));
   }
 
   void GameServer::tickLoop()
@@ -1019,12 +1114,19 @@ namespace arena
       std::vector<nlohmann::json> leftEvents;
       std::vector<SessionPtr> sessions;
       std::vector<RoomSerializationJob> jobs;
+      std::string persistentState;
 
       {
         std::lock_guard<std::mutex> lock(mutex_);
         ++currentTick_;
         step(std::min(elapsed.count(), 0.2));
         cleanupStaleLocked(leftEvents);
+        closeIdleSessionsLocked(now);
+        if (stateDirty_)
+        {
+          stateDirty_ = false;
+          persistentState = persistentStateLocked();
+        }
         sessions = liveSessionsLocked();
         std::unordered_map<std::string, std::vector<SessionPtr>> sessionsByRoom;
         for (const auto &session : sessions)
@@ -1054,6 +1156,10 @@ namespace arena
       {
         broadcastRoom(event.value("room", "public"), event);
       }
+      if (!persistentState.empty())
+      {
+        writePersistentState(persistentState);
+      }
 
       std::this_thread::sleep_until(now + interval);
     }
@@ -1076,12 +1182,11 @@ namespace arena
     if (room.roundStartedAt == std::chrono::steady_clock::time_point{})
     {
       const auto now = std::chrono::steady_clock::now();
+      room.mode = officialRoomMode(roomCode).value_or(GameMode::Rush);
       room.roundStartedAt = now;
       room.roundId = makeResumeToken();
       room.intermissionUntil = now;
-      ensureOrbsLocked(room);
-      ensurePowerupsLocked(room);
-      ensureHazardsLocked(room);
+      resetRoomObjectsLocked(room, now);
     }
     return room;
   }
@@ -1111,1103 +1216,22 @@ namespace arena
     return rooms;
   }
 
-  void GameServer::step(double dt)
+  void GameServer::closeIdleSessionsLocked(std::chrono::steady_clock::time_point now)
   {
-    const auto now = std::chrono::steady_clock::now();
-    for (const std::string &roomCode : activeRoomCodesLocked())
-    {
-      RoomState &room = roomStateLocked(roomCode);
-      ensureOrbsLocked(room);
-      ensurePowerupsLocked(room);
-      ensureHazardsLocked(room);
-      updateRoundLocked(room, roomCode);
-    }
-
-    ensureBotsLocked(now);
-    updateBotsLocked(now);
-
-    for (auto &[_, player] : players_)
-    {
-      if (player.detached())
-      {
-        continue;
-      }
-      double dx = 0.0;
-      double dy = 0.0;
-
-      if (player.input.left)
-        dx -= 1.0;
-      if (player.input.right)
-        dx += 1.0;
-      if (player.input.up)
-        dy -= 1.0;
-      if (player.input.down)
-        dy += 1.0;
-
-      const double len = std::sqrt(dx * dx + dy * dy);
-      if (len > 0.0)
-      {
-        dx /= len;
-        dy /= len;
-        player.facingX = dx;
-        player.facingY = dy;
-      }
-
-      const double speed = playerSpeed_ * (now < player.speedBoostUntil ? speedBoostMultiplier_ : 1.0);
-      const double nextX = player.x + dx * speed * dt;
-      const double nextY = player.y + dy * speed * dt;
-      const bool phasing = now < player.shieldUntil;
-
-      double candidateX = nextX;
-      double candidateY = player.y;
-      world_.clampToBounds(candidateX, candidateY);
-      if (phasing || !world_.collides(candidateX, candidateY))
-      {
-        player.x = candidateX;
-      }
-
-      candidateX = player.x;
-      candidateY = nextY;
-      world_.clampToBounds(candidateX, candidateY);
-      if (phasing || !world_.collides(candidateX, candidateY))
-      {
-        player.y = candidateY;
-      }
-    }
-
-    for (const std::string &roomCode : activeRoomCodesLocked())
-    {
-      RoomState &room = roomStateLocked(roomCode);
-      if (room.intermission)
-      {
-        continue;
-      }
-      handleOrbPickupsLocked(room, roomCode);
-      handlePowerupPickupsLocked(room, roomCode);
-      handleHazardsLocked(room, roomCode, dt);
-      handleControlZoneLocked(room, roomCode, dt);
-    }
-  }
-
-  void GameServer::ensureOrbsLocked(RoomState &room)
-  {
-    while (room.orbs.size() < targetOrbCount_)
-    {
-      room.orbs.push_back(spawnOrbLocked(room));
-    }
-  }
-
-  void GameServer::ensurePowerupsLocked(RoomState &room)
-  {
-    while (room.powerups.size() < targetPowerupCount_)
-    {
-      room.powerups.push_back(spawnPowerupLocked(room));
-    }
-  }
-
-  void GameServer::ensureHazardsLocked(RoomState &room)
-  {
-    while (room.hazards.size() < targetHazardCount_)
-    {
-      room.hazards.push_back(spawnHazardLocked(room));
-    }
-  }
-
-  std::size_t GameServer::humanCountLocked() const
-  {
-    return static_cast<std::size_t>(std::count_if(players_.begin(), players_.end(), [](const auto &entry)
-                                                 { return !entry.second.bot; }));
-  }
-
-  std::size_t GameServer::botCountLocked() const
-  {
-    return static_cast<std::size_t>(std::count_if(players_.begin(), players_.end(), [](const auto &entry)
-                                                 { return entry.second.bot; }));
-  }
-
-  std::size_t GameServer::humanCountLocked(const std::string &roomCode) const
-  {
-    return static_cast<std::size_t>(std::count_if(players_.begin(), players_.end(), [&](const auto &entry)
-                                                 { return !entry.second.bot && entry.second.roomCode == roomCode; }));
-  }
-
-  std::size_t GameServer::botCountLocked(const std::string &roomCode) const
-  {
-    return static_cast<std::size_t>(std::count_if(players_.begin(), players_.end(), [&](const auto &entry)
-                                                 { return entry.second.bot && entry.second.roomCode == roomCode; }));
-  }
-
-  bool GameServer::canCreateRoomLocked(const std::string &roomCode) const
-  {
-    const std::string normalized = roomCode.empty() ? "public" : roomCode;
-    if (rooms_.contains(normalized))
-    {
-      return true;
-    }
-    return rooms_.size() < limits_.maxActiveRooms;
-  }
-
-  void GameServer::pruneEmptyRoomLocked(const std::string &roomCode)
-  {
-    if (roomCode.empty() || roomCode == "public")
+    if (currentTick_ % static_cast<std::uint64_t>(tickRateTarget_) != 0)
     {
       return;
     }
-    if (humanCountLocked(roomCode) != 0 || botCountLocked(roomCode) != 0)
+    // Sockets that never join would otherwise hold connection slots forever.
+    // Entries are erased by onClose, which needs this mutex, so the raw keys
+    // stay valid for the duration of the loop.
+    for (const auto &[session, abuse] : sessionAbuse_)
     {
-      return;
-    }
-    rooms_.erase(roomCode);
-    chatHistoryByRoom_.erase(roomCode);
-  }
-
-  void GameServer::ensureBotsLocked(std::chrono::steady_clock::time_point now)
-  {
-    std::unordered_map<std::string, std::size_t> humanRooms;
-    for (const auto &[_, player] : players_)
-    {
-      if (!player.bot)
+      if (!sessionToPlayer_.contains(session) && !spectators_.contains(session) &&
+          now - abuse.idleSince > std::chrono::seconds(limits_.unjoinedTimeoutSeconds))
       {
-        ++humanRooms[player.roomCode];
+        closeSession(session, "idle");
       }
-    }
-
-    if (humanRooms.empty())
-    {
-      removeBotsLocked();
-      return;
-    }
-
-    for (const auto &[roomCode, humans] : humanRooms)
-    {
-      const std::size_t desiredBots = std::min(maxBots_, targetPlayersWithBots_ > humans ? targetPlayersWithBots_ - humans : 0);
-      while (botCountLocked(roomCode) < desiredBots && humanCountLocked(roomCode) + botCountLocked(roomCode) < limits_.maxPlayersPerRoom)
-      {
-        Player bot = spawnBotLocked(now, roomCode);
-        const std::string id = bot.id;
-        const std::string name = bot.name;
-        players_[id] = std::move(bot);
-        addEventLocked("bot", name + " booted into the arena", roomCode);
-      }
-
-      while (botCountLocked(roomCode) > desiredBots)
-      {
-        auto it = std::find_if(players_.begin(), players_.end(), [&](const auto &entry)
-                               { return entry.second.bot && entry.second.roomCode == roomCode; });
-        if (it == players_.end())
-          break;
-        addEventLocked("bot", it->second.name + " left the arena", roomCode);
-        players_.erase(it);
-      }
-    }
-
-    for (auto it = players_.begin(); it != players_.end();)
-    {
-      if (it->second.bot && !humanRooms.contains(it->second.roomCode))
-      {
-        addEventLocked("bot", it->second.name + " left the arena", it->second.roomCode);
-        it = players_.erase(it);
-      }
-      else
-      {
-        ++it;
-      }
-    }
-  }
-
-  void GameServer::removeBotsLocked(const std::string &roomCode)
-  {
-    for (auto it = players_.begin(); it != players_.end();)
-    {
-      if (it->second.bot && (roomCode.empty() || it->second.roomCode == roomCode))
-      {
-        it = players_.erase(it);
-      }
-      else
-      {
-        ++it;
-      }
-    }
-  }
-
-  Player GameServer::spawnBotLocked(std::chrono::steady_clock::time_point now, const std::string &roomCode)
-  {
-    auto [x, y] = world_.randomSpawn(rng_);
-    const std::uint64_t n = nextBotNumber_++;
-
-    Player bot;
-    bot.id = "bot-" + std::to_string(n);
-    bot.name = "Bot " + std::to_string(n);
-    bot.color = randomColor();
-    bot.roomCode = roomCode;
-    bot.bot = true;
-    bot.x = x;
-    bot.y = y;
-    bot.lastSeen = now;
-    bot.lastInput = now;
-    bot.lastChat = now;
-    bot.speedBoostUntil = now;
-    bot.dashReadyAt = now + std::chrono::milliseconds(700 + static_cast<int>((n % 4) * 220));
-    bot.shieldUntil = now;
-    bot.shieldReadyAt = now + std::chrono::milliseconds(1800 + static_cast<int>((n % 3) * 500));
-    bot.magnetUntil = now;
-    bot.magnetReadyAt = now + std::chrono::milliseconds(1200 + static_cast<int>((n % 5) * 350));
-    bot.nextBotDecisionAt = now;
-    bot.botTargetX = x;
-    bot.botTargetY = y;
-    chooseBotTargetLocked(bot, now);
-    return bot;
-  }
-
-  void GameServer::chooseBotTargetLocked(Player &bot, std::chrono::steady_clock::time_point now)
-  {
-    RoomState &room = roomStateLocked(bot.roomCode);
-    std::uniform_int_distribution<int> modeDist(0, 99);
-    const int mode = modeDist(rng_);
-
-    if (!room.orbs.empty() && mode < 68)
-    {
-      const auto best = std::min_element(room.orbs.begin(), room.orbs.end(), [&bot](const Orb &a, const Orb &b)
-                                         { return distanceSq(bot.x, bot.y, a.x, a.y) < distanceSq(bot.x, bot.y, b.x, b.y); });
-      bot.botTargetX = best->x;
-      bot.botTargetY = best->y;
-    }
-    else if (!room.powerups.empty() && mode < 86)
-    {
-      std::uniform_int_distribution<std::size_t> dist(0, room.powerups.size() - 1);
-      const auto &powerup = room.powerups[dist(rng_)];
-      bot.botTargetX = powerup.x;
-      bot.botTargetY = powerup.y;
-    }
-    else if (mode < 96)
-    {
-      bot.botTargetX = controlZoneX_;
-      bot.botTargetY = controlZoneY_;
-    }
-    else
-    {
-      std::uniform_real_distribution<double> xdist(World::playerRadius + 20.0, world_.width() - World::playerRadius - 20.0);
-      std::uniform_real_distribution<double> ydist(World::playerRadius + 20.0, world_.height() - World::playerRadius - 20.0);
-      bot.botTargetX = xdist(rng_);
-      bot.botTargetY = ydist(rng_);
-    }
-
-    std::uniform_int_distribution<int> delayDist(550, 1500);
-    bot.nextBotDecisionAt = now + std::chrono::milliseconds(delayDist(rng_));
-  }
-
-  void GameServer::updateBotsLocked(std::chrono::steady_clock::time_point now)
-  {
-    for (auto &[_, bot] : players_)
-    {
-      if (!bot.bot)
-        continue;
-
-      bot.lastSeen = now;
-      const double dx = bot.botTargetX - bot.x;
-      const double dy = bot.botTargetY - bot.y;
-      const double dist = std::sqrt(dx * dx + dy * dy);
-
-      if (dist < 36.0 || now >= bot.nextBotDecisionAt)
-      {
-        chooseBotTargetLocked(bot, now);
-      }
-
-      const double tx = bot.botTargetX - bot.x;
-      const double ty = bot.botTargetY - bot.y;
-      bot.input.left = tx < -18.0;
-      bot.input.right = tx > 18.0;
-      bot.input.up = ty < -18.0;
-      bot.input.down = ty > 18.0;
-
-      if (dist > 300.0 && now >= bot.dashReadyAt)
-      {
-        bot.dashReadyAt = now + std::chrono::milliseconds(dashCooldownMs_ + 700);
-        applyDashLocked(bot, now);
-        ++bot.roundAbilitiesUsed;
-        addEventLocked("dash", bot.name + " dashed", bot.roomCode);
-      }
-      RoomState &room = roomStateLocked(bot.roomCode);
-      if (!room.orbs.empty() && now >= bot.magnetReadyAt)
-      {
-        const auto nearby = std::count_if(room.orbs.begin(), room.orbs.end(), [&bot](const Orb &orb)
-                                          { return distanceSq(bot.x, bot.y, orb.x, orb.y) < magnetRadius_ * magnetRadius_; });
-        if (nearby >= 2)
-        {
-          bot.magnetUntil = now + std::chrono::milliseconds(magnetDurationMs_);
-          bot.magnetReadyAt = now + std::chrono::milliseconds(magnetCooldownMs_ + 900);
-          ++bot.roundAbilitiesUsed;
-          addEventLocked("magnet", bot.name + " activated magnet", bot.roomCode);
-        }
-      }
-    }
-  }
-
-  void GameServer::updateRoundLocked(RoomState &room, const std::string &roomCode)
-  {
-    const auto now = std::chrono::steady_clock::now();
-    if (room.intermission)
-    {
-      if (now >= room.intermissionUntil)
-      {
-        startNextRoundLocked(room, now, roomCode);
-      }
-      return;
-    }
-
-    if (now - room.roundStartedAt >= std::chrono::seconds(roundDurationSeconds_))
-    {
-      finishRoundLocked(room, now, roomCode);
-    }
-  }
-
-  void GameServer::finishRoundLocked(RoomState &room, std::chrono::steady_clock::time_point now, const std::string &roomCode)
-  {
-    room.lastWinnerId.clear();
-    room.lastWinnerName = "No winner";
-    room.lastWinnerScore = 0;
-
-    for (const auto &[_, player] : players_)
-    {
-      if (player.roomCode != roomCode)
-      {
-        continue;
-      }
-      if (room.lastWinnerId.empty() || player.score > room.lastWinnerScore)
-      {
-        room.lastWinnerId = player.id;
-        room.lastWinnerName = player.name;
-        room.lastWinnerScore = player.score;
-      }
-    }
-
-    room.intermission = true;
-    room.intermissionUntil = now + std::chrono::seconds(intermissionSeconds_);
-    ++room.totalRoundsCompleted;
-    ++totalRoundsCompleted_;
-    recordRoundLocked(room, roomCode);
-    savePersistentStateLocked();
-    addEventLocked("round_end", room.lastWinnerName + " won round " + std::to_string(room.roundNumber) + " with " + std::to_string(room.lastWinnerScore) + " points", roomCode);
-  }
-
-  void GameServer::startNextRoundLocked(RoomState &room, std::chrono::steady_clock::time_point now, const std::string &roomCode)
-  {
-    room.intermission = false;
-    room.roundStartedAt = now;
-    room.roundId = makeResumeToken();
-    ++room.roundNumber;
-    room.orbs.clear();
-    ensureOrbsLocked(room);
-    room.powerups.clear();
-    ensurePowerupsLocked(room);
-    room.hazards.clear();
-    ensureHazardsLocked(room);
-
-    for (auto &[_, player] : players_)
-    {
-      if (player.roomCode != roomCode)
-      {
-        continue;
-      }
-      player.score = 0;
-      player.orbQuestProgress = 0;
-      player.controlCarry = 0.0;
-      player.hazardCarry = 0.0;
-      auto [x, y] = world_.randomSpawn(rng_);
-      player.x = x;
-      player.y = y;
-      player.input = {};
-      player.speedBoostUntil = now;
-      player.dashReadyAt = now;
-      player.shieldUntil = now;
-      player.shieldReadyAt = now;
-      player.magnetUntil = now;
-      player.magnetReadyAt = now;
-      player.roundOrbPickups = 0;
-      player.roundPowerups = 0;
-      player.roundQuests = 0;
-      player.roundControlZonePoints = 0;
-      player.roundHazardDamage = 0;
-      player.roundAbilitiesUsed = 0;
-      player.facingX = 1.0;
-      player.facingY = 0.0;
-    }
-
-    addEventLocked("round_start", "Round " + std::to_string(room.roundNumber) + " started", roomCode);
-  }
-
-  void GameServer::loadPersistentStateLocked()
-  {
-    if (stateFile_.empty() || !std::filesystem::exists(stateFile_))
-    {
-      return;
-    }
-
-    try
-    {
-      std::error_code sizeEc;
-      const auto stateSize = std::filesystem::file_size(stateFile_, sizeEc);
-      if (sizeEc)
-      {
-        std::cerr << "failed to inspect persistent state file " << stateFile_ << ": " << sizeEc.message() << '\n';
-        return;
-      }
-      if (stateSize > maxPersistentStateBytes_)
-      {
-        std::cerr << "ignoring oversized persistent state file: " << stateFile_ << '\n';
-        return;
-      }
-
-      std::ifstream in(stateFile_);
-      if (!in)
-      {
-        return;
-      }
-
-      const nlohmann::json state = nlohmann::json::parse(in, nullptr, false);
-      if (state.is_discarded() || !state.is_object())
-      {
-        std::cerr << "ignoring invalid persistent state: " << stateFile_ << '\n';
-        return;
-      }
-
-      leaderboard_.clear();
-      if (state.contains("leaderboard") && state.at("leaderboard").is_array())
-      {
-        for (const auto &item : state.at("leaderboard"))
-        {
-          if (!item.is_object() || !item.contains("name") || !item.at("name").is_string())
-          {
-            continue;
-          }
-
-          LeaderboardEntry entry;
-          entry.name = sanitizeDisplayName(item.at("name").get<std::string>());
-          if (entry.name.empty())
-          {
-            continue;
-          }
-          entry.rounds = jsonUInt(item, "rounds");
-          entry.wins = jsonUInt(item, "wins");
-          entry.totalScore = jsonUInt(item, "totalScore");
-          entry.bestScore = std::max(0, jsonInt(item, "bestScore"));
-          if (item.contains("lastPlayedAt") && item.at("lastPlayedAt").is_string())
-          {
-            entry.lastPlayedAt = item.at("lastPlayedAt").get<std::string>();
-          }
-          leaderboard_[entry.name] = std::move(entry);
-          if (leaderboard_.size() >= maxPersistentLeaderboardEntries_)
-          {
-            break;
-          }
-        }
-      }
-
-      matchHistory_.clear();
-      if (state.contains("matches") && state.at("matches").is_array())
-      {
-        for (const auto &item : state.at("matches"))
-        {
-          if (!item.is_object())
-          {
-            continue;
-          }
-          matchHistory_.push_back(item);
-          if (matchHistory_.size() >= matchHistoryLimit_)
-          {
-            break;
-          }
-        }
-      }
-    }
-    catch (const std::exception &e)
-    {
-      std::cerr << "failed to load persistent state from " << stateFile_ << ": " << e.what() << '\n';
-    }
-  }
-
-  void GameServer::savePersistentStateLocked() const
-  {
-    if (stateFile_.empty())
-    {
-      return;
-    }
-
-    try
-    {
-      std::filesystem::create_directories(dataDir_);
-      const std::filesystem::path tmp = stateFile_.string() + ".tmp";
-      nlohmann::json state = {
-          {"schemaVersion", 1},
-          {"service", "vix-arena"},
-          {"updatedAt", isoTimestampUtc()},
-          {"leaderboard", leaderboardJsonLocked(maxPersistentLeaderboardEntries_).at("entries")},
-          {"matches", matchesJsonLocked(matchHistoryLimit_).at("matches")}};
-
-      {
-        std::ofstream out(tmp, std::ios::trunc);
-        if (!out)
-        {
-          std::cerr << "failed to open persistent state temp file: " << tmp << '\n';
-          return;
-        }
-        out << state.dump(2) << '\n';
-      }
-
-      std::error_code ec;
-      std::filesystem::rename(tmp, stateFile_, ec);
-      if (ec)
-      {
-        std::filesystem::remove(stateFile_, ec);
-        std::filesystem::rename(tmp, stateFile_, ec);
-      }
-      if (ec)
-      {
-        std::cerr << "failed to replace persistent state file " << stateFile_ << ": " << ec.message() << '\n';
-      }
-    }
-    catch (const std::exception &e)
-    {
-      std::cerr << "failed to save persistent state to " << stateFile_ << ": " << e.what() << '\n';
-    }
-  }
-
-  void GameServer::recordRoundLocked(RoomState &room, const std::string &roomCode)
-  {
-    if (humanCountLocked(roomCode) == 0 && botCountLocked(roomCode) == 0)
-    {
-      return;
-    }
-
-    const std::string endedAt = isoTimestampUtc();
-    std::vector<nlohmann::json> participants;
-    participants.reserve(players_.size());
-    const MatchRecord dbRecord = matchRecordLocked(room, endedAt, roomCode);
-
-    for (const auto &[_, player] : players_)
-    {
-      if (player.roomCode != roomCode)
-      {
-        continue;
-      }
-      participants.push_back({
-          {"id", player.id},
-          {"name", player.name},
-          {"score", player.score},
-          {"bot", player.bot},
-          {"winner", player.id == room.lastWinnerId},
-          {"orbPickups", player.roundOrbPickups},
-          {"powerups", player.roundPowerups},
-          {"quests", player.roundQuests},
-          {"controlZonePoints", player.roundControlZonePoints},
-          {"hazardDamage", player.roundHazardDamage},
-          {"abilitiesUsed", player.roundAbilitiesUsed},
-      });
-
-      if (!player.bot)
-      {
-        const std::string name = sanitizeDisplayName(player.name);
-        if (name.empty())
-        {
-          continue;
-        }
-        LeaderboardEntry &entry = leaderboard_[name];
-        entry.name = name;
-        ++entry.rounds;
-        if (player.id == room.lastWinnerId)
-        {
-          ++entry.wins;
-        }
-        entry.totalScore += static_cast<std::uint64_t>(std::max(0, player.score));
-        entry.bestScore = std::max(entry.bestScore, player.score);
-        entry.lastPlayedAt = endedAt;
-      }
-    }
-    pruneLeaderboardLocked();
-
-    std::sort(participants.begin(), participants.end(), [](const nlohmann::json &left, const nlohmann::json &right)
-              {
-                const int leftScore = left.value("score", 0);
-                const int rightScore = right.value("score", 0);
-                if (leftScore != rightScore)
-                  return leftScore > rightScore;
-                return left.value("name", "") < right.value("name", "");
-              });
-
-    matchHistory_.push_front({
-        {"round", room.roundNumber},
-        {"room", roomCode},
-        {"endedAt", endedAt},
-        {"winner", {
-                       {"id", room.lastWinnerId},
-                       {"name", room.lastWinnerName},
-                       {"score", room.lastWinnerScore},
-                   }},
-        {"participants", participants},
-    });
-    while (matchHistory_.size() > matchHistoryLimit_)
-    {
-      matchHistory_.pop_back();
-    }
-
-    if (persistence_ && persistence_->enabled())
-    {
-      persistence_->enqueueMatch(dbRecord);
-    }
-  }
-
-  void GameServer::pruneLeaderboardLocked()
-  {
-    if (leaderboard_.size() <= maxPersistentLeaderboardEntries_)
-    {
-      return;
-    }
-
-    std::vector<LeaderboardEntry> entries;
-    entries.reserve(leaderboard_.size());
-    for (const auto &[_, entry] : leaderboard_)
-    {
-      entries.push_back(entry);
-    }
-
-    std::sort(entries.begin(), entries.end(), [](const LeaderboardEntry &left, const LeaderboardEntry &right)
-              {
-                if (left.wins != right.wins)
-                  return left.wins > right.wins;
-                if (left.bestScore != right.bestScore)
-                  return left.bestScore > right.bestScore;
-                if (left.totalScore != right.totalScore)
-                  return left.totalScore > right.totalScore;
-                return left.name < right.name;
-              });
-
-    leaderboard_.clear();
-    const std::size_t keep = std::min(maxPersistentLeaderboardEntries_, entries.size());
-    for (std::size_t i = 0; i < keep; ++i)
-    {
-      leaderboard_[entries[i].name] = std::move(entries[i]);
-    }
-  }
-
-  MatchRecord GameServer::matchRecordLocked(const RoomState &room, const std::string &endedAt, const std::string &roomCode) const
-  {
-    MatchRecord record;
-    record.roomCode = roomCode.empty() ? "public" : roomCode;
-    record.round = room.roundNumber;
-    record.endedAt = endedAt;
-    record.winnerId = room.lastWinnerId;
-    record.winnerName = room.lastWinnerName;
-    record.winnerScore = room.lastWinnerScore;
-    record.durationSeconds = roundDurationSeconds_;
-    record.participants.reserve(players_.size());
-
-    for (const auto &[_, player] : players_)
-    {
-      if (player.roomCode != roomCode)
-      {
-        continue;
-      }
-      record.participants.push_back({
-          player.id,
-          player.name,
-          player.bot,
-          player.score,
-          player.roundOrbPickups,
-          player.roundPowerups,
-          player.roundQuests,
-          player.roundControlZonePoints,
-          player.roundAbilitiesUsed,
-          player.id == room.lastWinnerId});
-    }
-
-    std::sort(record.participants.begin(), record.participants.end(), [](const MatchParticipantRecord &left, const MatchParticipantRecord &right)
-              {
-                if (left.score != right.score)
-                  return left.score > right.score;
-                return left.name < right.name;
-              });
-    return record;
-  }
-
-  nlohmann::json GameServer::leaderboardJsonLocked(std::size_t limit, const std::string &roomCode) const
-  {
-    std::unordered_map<std::string, LeaderboardEntry> roomEntries;
-    const std::unordered_map<std::string, LeaderboardEntry> *source = &leaderboard_;
-    if (!roomCode.empty())
-    {
-      for (const auto &match : matchHistory_)
-      {
-        const std::string matchRoom = match.value("room", "public");
-        if (matchRoom != roomCode || !match.contains("participants") || !match.at("participants").is_array())
-        {
-          continue;
-        }
-        const std::string endedAt = match.value("endedAt", "");
-        for (const auto &participant : match.at("participants"))
-        {
-          if (participant.value("bot", false))
-          {
-            continue;
-          }
-          const std::string name = sanitizeDisplayName(participant.value("name", ""));
-          if (name.empty())
-          {
-            continue;
-          }
-          LeaderboardEntry &entry = roomEntries[name];
-          entry.name = name;
-          ++entry.rounds;
-          if (participant.value("winner", false))
-          {
-            ++entry.wins;
-          }
-          const int score = participant.value("score", 0);
-          entry.totalScore += static_cast<std::uint64_t>(std::max(0, score));
-          entry.bestScore = std::max(entry.bestScore, score);
-          entry.lastPlayedAt = std::max(entry.lastPlayedAt, endedAt);
-        }
-      }
-      source = &roomEntries;
-    }
-
-    std::vector<LeaderboardEntry> entries;
-    entries.reserve(source->size());
-    for (const auto &[_, entry] : *source)
-    {
-      entries.push_back(entry);
-    }
-
-    std::sort(entries.begin(), entries.end(), [](const LeaderboardEntry &left, const LeaderboardEntry &right)
-              {
-                if (left.wins != right.wins)
-                  return left.wins > right.wins;
-                if (left.bestScore != right.bestScore)
-                  return left.bestScore > right.bestScore;
-                if (left.totalScore != right.totalScore)
-                  return left.totalScore > right.totalScore;
-                return left.name < right.name;
-              });
-
-    nlohmann::json result = {
-        {"service", "vix-arena"},
-        {"source", "json"},
-        {"room", roomCode.empty() ? nlohmann::json(nullptr) : nlohmann::json(roomCode)},
-        {"updatedAt", isoTimestampUtc()},
-        {"entries", nlohmann::json::array()},
-    };
-    const std::size_t count = std::min(limit, entries.size());
-    for (std::size_t i = 0; i < count; ++i)
-    {
-      const auto &entry = entries[i];
-      result["entries"].push_back({
-          {"rank", i + 1},
-          {"name", entry.name},
-          {"rounds", entry.rounds},
-          {"wins", entry.wins},
-          {"totalScore", entry.totalScore},
-          {"averageScore", entry.rounds == 0 ? 0.0 : static_cast<double>(entry.totalScore) / static_cast<double>(entry.rounds)},
-          {"bestScore", entry.bestScore},
-          {"lastPlayedAt", entry.lastPlayedAt},
-      });
-    }
-    return result;
-  }
-
-  nlohmann::json GameServer::matchesJsonLocked(std::size_t limit, const std::string &roomCode) const
-  {
-    nlohmann::json result = {
-        {"service", "vix-arena"},
-        {"source", "json"},
-        {"room", roomCode.empty() ? nlohmann::json(nullptr) : nlohmann::json(roomCode)},
-        {"updatedAt", isoTimestampUtc()},
-        {"matches", nlohmann::json::array()},
-    };
-    for (const auto &match : matchHistory_)
-    {
-      if (!roomCode.empty() && match.value("room", "public") != roomCode)
-      {
-        continue;
-      }
-      result["matches"].push_back(match);
-      if (result["matches"].size() >= limit)
-      {
-        break;
-      }
-    }
-    return result;
-  }
-
-  void GameServer::handleOrbPickupsLocked(RoomState &room, const std::string &roomCode)
-  {
-    const double pickupRadius = World::playerRadius + orbRadius_;
-    const double pickupRadiusSq = pickupRadius * pickupRadius;
-    const double magnetRadiusSq = magnetRadius_ * magnetRadius_;
-    const auto now = std::chrono::steady_clock::now();
-
-    for (auto &[_, player] : players_)
-    {
-      if (player.roomCode != roomCode || player.detached())
-      {
-        continue;
-      }
-      for (auto &orb : room.orbs)
-      {
-        const double dx = player.x - orb.x;
-        const double dy = player.y - orb.y;
-        const double distSq = dx * dx + dy * dy;
-        if (now < player.magnetUntil && distSq < magnetRadiusSq && distSq > pickupRadiusSq)
-        {
-          const double dist = std::sqrt(distSq);
-          const double pull = std::min(18.0, dist);
-          orb.x += (dx / dist) * pull;
-          orb.y += (dy / dist) * pull;
-        }
-
-        const double pickupDx = player.x - orb.x;
-        const double pickupDy = player.y - orb.y;
-        if (pickupDx * pickupDx + pickupDy * pickupDy <= pickupRadiusSq)
-        {
-          player.score += orb.value;
-          player.orbQuestProgress += 1;
-          ++player.roundOrbPickups;
-          ++totalOrbPickups_;
-          addEventLocked("orb", player.name + " collected +" + std::to_string(orb.value), player.roomCode);
-          if (player.orbQuestProgress >= orbQuestGoal_)
-          {
-            player.orbQuestProgress = 0;
-            player.score += orbQuestReward_;
-            ++player.roundQuests;
-            ++totalQuestsCompleted_;
-            addEventLocked("quest", player.name + " completed Orb Run +" + std::to_string(orbQuestReward_), player.roomCode);
-          }
-          orb = spawnOrbLocked(room);
-        }
-      }
-    }
-  }
-
-  void GameServer::handlePowerupPickupsLocked(RoomState &room, const std::string &roomCode)
-  {
-    const double pickupRadius = World::playerRadius + powerupRadius_;
-    const double pickupRadiusSq = pickupRadius * pickupRadius;
-    const auto now = std::chrono::steady_clock::now();
-
-    for (auto &[_, player] : players_)
-    {
-      if (player.roomCode != roomCode || player.detached())
-      {
-        continue;
-      }
-      for (auto &powerup : room.powerups)
-      {
-        const double dx = player.x - powerup.x;
-        const double dy = player.y - powerup.y;
-        if (dx * dx + dy * dy <= pickupRadiusSq)
-        {
-          player.speedBoostUntil = now + std::chrono::milliseconds(
-                                             static_cast<int>(powerup.durationSeconds * 1000.0));
-          ++player.roundPowerups;
-          ++totalPowerupsSinceStart_;
-          addEventLocked("powerup", player.name + " grabbed speed boost", player.roomCode);
-          powerup = spawnPowerupLocked(room);
-        }
-      }
-    }
-  }
-
-  void GameServer::handleHazardsLocked(RoomState &room, const std::string &roomCode, double dt)
-  {
-    if (room.hazards.empty())
-    {
-      return;
-    }
-
-    const auto now = std::chrono::steady_clock::now();
-    for (auto &[_, player] : players_)
-    {
-      if (player.roomCode != roomCode || player.detached())
-      {
-        continue;
-      }
-
-      bool exposed = false;
-      for (const auto &hazard : room.hazards)
-      {
-        const double radius = hazard.radius + World::playerRadius;
-        if (distanceSq(player.x, player.y, hazard.x, hazard.y) <= radius * radius)
-        {
-          exposed = true;
-          break;
-        }
-      }
-
-      if (!exposed || now < player.shieldUntil)
-      {
-        player.hazardCarry = 0.0;
-        continue;
-      }
-
-      player.hazardCarry += dt * hazardPenaltyPerSecond_;
-      const int wholeDamage = static_cast<int>(player.hazardCarry);
-      if (wholeDamage <= 0)
-      {
-        continue;
-      }
-
-      const int appliedDamage = std::min(player.score, wholeDamage);
-      player.hazardCarry -= wholeDamage;
-      if (appliedDamage <= 0)
-      {
-        continue;
-      }
-
-      player.score -= appliedDamage;
-      player.roundHazardDamage += appliedDamage;
-      totalHazardDamage_ += static_cast<std::uint64_t>(appliedDamage);
-
-      if (now - player.lastHazardHit >= std::chrono::milliseconds(hazardEventCooldownMs_))
-      {
-        player.lastHazardHit = now;
-        addEventLocked("hazard", player.name + " hit a danger zone -" + std::to_string(appliedDamage), player.roomCode);
-      }
-    }
-  }
-
-  void GameServer::handleControlZoneLocked(RoomState &, const std::string &roomCode, double dt)
-  {
-    const double zoneSq = controlZoneRadius_ * controlZoneRadius_;
-    std::unordered_map<std::string, std::vector<Player *>> occupantsByRoom;
-
-    for (auto &[_, player] : players_)
-    {
-      if (player.roomCode != roomCode || player.detached())
-      {
-        continue;
-      }
-      const double dx = player.x - controlZoneX_;
-      const double dy = player.y - controlZoneY_;
-      if (dx * dx + dy * dy > zoneSq)
-      {
-        player.controlCarry = 0.0;
-        continue;
-      }
-      occupantsByRoom[player.roomCode].push_back(&player);
-    }
-
-    for (auto &[_, occupants] : occupantsByRoom)
-    {
-      if (occupants.size() != 1)
-      {
-        for (Player *player : occupants)
-        {
-          player->controlCarry = 0.0;
-        }
-        continue;
-      }
-
-      Player &holder = *occupants.front();
-      holder.controlCarry += dt * controlPointsPerSecond_;
-      const int wholePoints = static_cast<int>(holder.controlCarry);
-      if (wholePoints > 0)
-      {
-        holder.score += wholePoints;
-        totalControlZonePoints_ += static_cast<std::uint64_t>(wholePoints);
-        holder.roundControlZonePoints += wholePoints;
-        holder.controlCarry -= wholePoints;
-      }
-    }
-  }
-
-  void GameServer::applyDashLocked(Player &player, std::chrono::steady_clock::time_point now)
-  {
-    double dx = player.facingX;
-    double dy = player.facingY;
-    const double len = std::sqrt(dx * dx + dy * dy);
-    if (len <= 0.0)
-    {
-      dx = 1.0;
-      dy = 0.0;
-    }
-    else
-    {
-      dx /= len;
-      dy /= len;
-    }
-
-    const bool phasing = now < player.shieldUntil;
-    constexpr int steps = 8;
-    const double step = dashDistance_ / static_cast<double>(steps);
-    for (int i = 0; i < steps; ++i)
-    {
-      double candidateX = player.x + dx * step;
-      double candidateY = player.y + dy * step;
-      world_.clampToBounds(candidateX, candidateY);
-      if (!phasing && world_.collides(candidateX, candidateY))
-      {
-        break;
-      }
-      player.x = candidateX;
-      player.y = candidateY;
-      resolveDashBumpsLocked(player, now);
-    }
-  }
-
-  void GameServer::resolveDashBumpsLocked(Player &dasher, std::chrono::steady_clock::time_point now)
-  {
-    const double bumpRadius = World::playerRadius * 2.0;
-    const double bumpRadiusSq = bumpRadius * bumpRadius;
-
-    for (auto &[_, victim] : players_)
-    {
-      if (&victim == &dasher || victim.roomCode != dasher.roomCode || victim.detached())
-      {
-        continue;
-      }
-      if (now < victim.bumpProtectedUntil || now < victim.shieldUntil)
-      {
-        continue;
-      }
-      if (distanceSq(dasher.x, dasher.y, victim.x, victim.y) > bumpRadiusSq)
-      {
-        continue;
-      }
-
-      victim.bumpProtectedUntil = now + std::chrono::milliseconds(bumpProtectionMs_);
-      double knockedX = victim.x + dasher.facingX * bumpKnockback_;
-      double knockedY = victim.y + dasher.facingY * bumpKnockback_;
-      world_.clampToBounds(knockedX, knockedY);
-      if (!world_.collides(knockedX, knockedY))
-      {
-        victim.x = knockedX;
-        victim.y = knockedY;
-      }
-
-      const int steal = std::min(victim.score, std::max(bumpMinSteal_, victim.score / 10));
-      if (steal > 0)
-      {
-        victim.score -= steal;
-        dasher.score += steal;
-        ++totalBumpsSinceStart_;
-        addEventLocked("bump", dasher.name + " bumped " + victim.name + " and stole " + std::to_string(steal), dasher.roomCode);
-      }
-    }
-  }
-
-  void GameServer::addEventLocked(std::string type, std::string text, std::string roomCode)
-  {
-    RoomState &room = roomStateLocked(roomCode);
-    const std::string code = roomCode.empty() ? "public" : roomCode;
-    room.eventHistory.push_back({
-        room.nextEventNumber++,
-        code,
-        std::move(type),
-        std::move(text),
-        isoTimestampUtc(),
-    });
-
-    while (room.eventHistory.size() > 24)
-    {
-      room.eventHistory.pop_front();
     }
   }
 
@@ -2230,7 +1254,7 @@ namespace arena
         if (now - player.disconnectedAt > std::chrono::seconds(limits_.resumeGraceSeconds))
         {
           affectedRooms.push_back(player.roomCode);
-          it = players_.erase(it);
+          it = erasePlayerLocked(it);
           continue;
         }
         ++it;
@@ -2267,7 +1291,7 @@ namespace arena
         else
         {
           affectedRooms.push_back(roomCode);
-          it = players_.erase(it);
+          it = erasePlayerLocked(it);
         }
       }
       else
@@ -2284,425 +1308,6 @@ namespace arena
         pruneEmptyRoomLocked(roomCode);
       }
     }
-  }
-
-  nlohmann::json GameServer::snapshotLocked(std::uint64_t tick, std::uint64_t snapshotId, const std::string &roomCode) const
-  {
-    nlohmann::json players = nlohmann::json::array();
-    for (const auto &[_, player] : players_)
-    {
-      if (player.roomCode == roomCode && !player.detached())
-      {
-        players.push_back(playerToJson(player));
-      }
-    }
-    const RoomState *room = roomStateLocked(roomCode);
-    const RoomState emptyRoom;
-    const RoomState &roomRef = room ? *room : emptyRoom;
-
-    return {
-        {"type", "snapshot"},
-        {"protocolVersion", protocolVersion},
-        {"snapshotId", snapshotId},
-        {"baseSnapshotId", nullptr},
-        {"tick", tick},
-        {"full", true},
-        {"room", roomCode},
-        {"players", players},
-        {"orbs", orbsJsonLocked(roomRef)},
-        {"powerups", powerupsJsonLocked(roomRef)},
-        {"hazards", hazardsJsonLocked(roomRef)},
-        {"controlZone", controlZoneJson()},
-        {"round", roundJsonLocked(roomRef)},
-        {"events", eventsJsonLocked(roomRef)},
-        {"serverTimeMs", unixTimeMs()},
-        {"serverTime", isoTimestampUtc()}};
-  }
-
-  nlohmann::json GameServer::snapshotDeltaLocked(const nlohmann::json &current, const nlohmann::json &previous, std::uint64_t baseSnapshotId) const
-  {
-    const auto players = collectionDelta(current.value("players", nlohmann::json::array()), previous.value("players", nlohmann::json::array()));
-    const auto orbs = collectionDelta(current.value("orbs", nlohmann::json::array()), previous.value("orbs", nlohmann::json::array()));
-    const auto powerups = collectionDelta(current.value("powerups", nlohmann::json::array()), previous.value("powerups", nlohmann::json::array()));
-    const auto hazards = collectionDelta(current.value("hazards", nlohmann::json::array()), previous.value("hazards", nlohmann::json::array()));
-    const auto events = collectionDelta(current.value("events", nlohmann::json::array()), previous.value("events", nlohmann::json::array()));
-
-    nlohmann::json delta = {
-        {"type", "snapshot_delta"},
-        {"protocolVersion", protocolVersion},
-        {"snapshotId", current.value("snapshotId", 0ULL)},
-        {"baseSnapshotId", baseSnapshotId},
-        {"tick", current.value("tick", 0ULL)},
-        {"full", false},
-        {"room", current.value("room", "public")},
-        {"serverTimeMs", current.value("serverTimeMs", unixTimeMs())},
-        {"players", players.at("upserts")},
-        {"removedPlayers", players.at("removed")},
-        {"orbs", orbs.at("upserts")},
-        {"removedOrbs", orbs.at("removed")},
-        {"powerups", powerups.at("upserts")},
-        {"removedPowerups", powerups.at("removed")},
-        {"hazards", hazards.at("upserts")},
-        {"removedHazards", hazards.at("removed")},
-        {"events", events.at("upserts")},
-        {"removedEvents", events.at("removed")}};
-
-    if (current.value("controlZone", nlohmann::json::object()) != previous.value("controlZone", nlohmann::json::object()))
-    {
-      delta["controlZone"] = current.at("controlZone");
-    }
-    if (current.value("round", nlohmann::json::object()) != previous.value("round", nlohmann::json::object()))
-    {
-      delta["round"] = current.at("round");
-    }
-
-    return delta;
-  }
-
-  nlohmann::json GameServer::orbsJsonLocked(const RoomState &room) const
-  {
-    nlohmann::json orbs = nlohmann::json::array();
-    for (const auto &orb : room.orbs)
-    {
-      orbs.push_back({
-          {"id", orb.id},
-          {"x", orb.x},
-          {"y", orb.y},
-          {"value", orb.value},
-          {"color", orb.color}});
-    }
-    return orbs;
-  }
-
-  nlohmann::json GameServer::powerupsJsonLocked(const RoomState &room) const
-  {
-    nlohmann::json powerups = nlohmann::json::array();
-    for (const auto &powerup : room.powerups)
-    {
-      powerups.push_back({
-          {"id", powerup.id},
-          {"kind", powerup.kind},
-          {"x", powerup.x},
-          {"y", powerup.y},
-          {"durationSeconds", powerup.durationSeconds},
-          {"color", powerup.color}});
-    }
-    return powerups;
-  }
-
-  nlohmann::json GameServer::hazardsJsonLocked(const RoomState &room) const
-  {
-    nlohmann::json hazards = nlohmann::json::array();
-    for (const auto &hazard : room.hazards)
-    {
-      hazards.push_back({
-          {"id", hazard.id},
-          {"x", hazard.x},
-          {"y", hazard.y},
-          {"radius", hazard.radius},
-          {"penaltyPerSecond", hazard.penaltyPerSecond},
-          {"color", hazard.color}});
-    }
-    return hazards;
-  }
-
-  nlohmann::json GameServer::controlZoneJson() const
-  {
-    return {
-        {"x", controlZoneX_},
-        {"y", controlZoneY_},
-        {"radius", controlZoneRadius_},
-        {"pointsPerSecond", controlPointsPerSecond_}};
-  }
-
-  nlohmann::json GameServer::roundJsonLocked(const RoomState &room) const
-  {
-    const auto now = std::chrono::steady_clock::now();
-    int secondsRemaining = 0;
-    std::string phase = "active";
-
-    if (room.intermission)
-    {
-      phase = "intermission";
-      secondsRemaining = static_cast<int>(
-          std::max<std::int64_t>(0, std::chrono::duration_cast<std::chrono::seconds>(room.intermissionUntil - now).count()));
-    }
-    else
-    {
-      const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - room.roundStartedAt).count();
-      secondsRemaining = static_cast<int>(std::max<std::int64_t>(0, roundDurationSeconds_ - elapsed));
-    }
-
-    return {
-        {"id", room.roundId},
-        {"number", room.roundNumber},
-        {"phase", phase},
-        {"secondsRemaining", secondsRemaining},
-        {"durationSeconds", roundDurationSeconds_},
-        {"intermissionSeconds", intermissionSeconds_},
-        {"lastWinner", {
-                           {"id", room.lastWinnerId},
-                           {"name", room.lastWinnerName},
-                           {"score", room.lastWinnerScore},
-                       }}};
-  }
-
-  nlohmann::json GameServer::eventsJsonLocked(const RoomState &room) const
-  {
-    nlohmann::json events = nlohmann::json::array();
-    for (const auto &event : room.eventHistory)
-    {
-      events.push_back({
-          {"id", event.id},
-          {"room", event.roomCode},
-          {"type", event.type},
-          {"text", event.text},
-          {"timestamp", event.timestamp}});
-    }
-    return events;
-  }
-
-  std::vector<GameServer::SessionPtr> GameServer::liveSessionsLocked(const std::string &roomCode) const
-  {
-    std::vector<SessionPtr> sessions;
-    sessions.reserve(players_.size() + spectators_.size());
-    for (const auto &[_, player] : players_)
-    {
-      if (!roomCode.empty() && player.roomCode != roomCode)
-      {
-        continue;
-      }
-      if (auto s = player.session.lock())
-      {
-        sessions.push_back(std::move(s));
-      }
-    }
-    // Spectators are not simulated players but still receive snapshots and
-    // room broadcasts (chat, events) for the room they are watching.
-    for (const auto &[_, weak] : spectators_)
-    {
-      if (auto s = weak.lock())
-      {
-        if (roomCode.empty() || s->roomCode == roomCode)
-        {
-          sessions.push_back(std::move(s));
-        }
-      }
-    }
-    return sessions;
-  }
-
-  std::size_t GameServer::spectatorCountLocked(const std::string &roomCode) const
-  {
-    std::size_t count = 0;
-    for (const auto &[_, weak] : spectators_)
-    {
-      if (auto s = weak.lock())
-      {
-        if (s->roomCode == roomCode)
-        {
-          ++count;
-        }
-      }
-    }
-    return count;
-  }
-
-  GameServer::RoomSerializationJob GameServer::captureRoomBaselinesLocked(const std::vector<SessionPtr> &sessions, const std::shared_ptr<const nlohmann::json> &snapshot)
-  {
-    RoomSerializationJob job;
-    job.snapshot = snapshot;
-    job.clients.reserve(sessions.size());
-    const std::uint64_t currentSnapshotId = snapshot->value("snapshotId", 0ULL);
-
-    for (const auto &session : sessions)
-    {
-      if (!session)
-      {
-        continue;
-      }
-
-      SessionBaseline entry;
-      entry.session = session;
-      auto stateIt = sessionProtocol_.find(session.get());
-      if (stateIt != sessionProtocol_.end())
-      {
-        ClientProtocolState &state = stateIt->second;
-        entry.supportsDelta = state.supportsSnapshotDelta;
-        entry.baselineId = state.lastSnapshotId;
-        entry.baseline = state.lastSnapshot;
-        // Advance the client's baseline to the snapshot it is about to receive.
-        // This is only a pointer copy, so it stays cheap under the game mutex.
-        state.lastSnapshotId = currentSnapshotId;
-        state.lastSnapshot = snapshot;
-      }
-      job.clients.push_back(std::move(entry));
-    }
-
-    return job;
-  }
-
-  std::vector<GameServer::PreparedPayload> GameServer::serializeRoomPayloads(const RoomSerializationJob &job) const
-  {
-    std::vector<PreparedPayload> payloads;
-    if (!job.snapshot)
-    {
-      return payloads;
-    }
-    payloads.reserve(job.clients.size());
-    const std::string fullPayload = job.snapshot->dump();
-
-    // Clients that acknowledged the same snapshot share an identical baseline,
-    // so the delta to the current snapshot is the same for all of them. Memoize
-    // the serialized delta by baseline id to turn O(clients) delta work into
-    // O(distinct baselines), which is 1 in steady state.
-    std::unordered_map<std::uint64_t, std::string> deltaByBaseline;
-
-    for (const auto &client : job.clients)
-    {
-      if (!client.session)
-      {
-        continue;
-      }
-
-      std::string payload = fullPayload;
-      if (client.supportsDelta && client.baselineId > 0 && client.baseline && client.baseline->is_object())
-      {
-        auto memo = deltaByBaseline.find(client.baselineId);
-        if (memo == deltaByBaseline.end())
-        {
-          const nlohmann::json delta = snapshotDeltaLocked(*job.snapshot, *client.baseline, client.baselineId);
-          memo = deltaByBaseline.emplace(client.baselineId, delta.dump()).first;
-        }
-        if (memo->second.size() < fullPayload.size())
-        {
-          payload = memo->second;
-        }
-      }
-
-      payloads.emplace_back(client.session, std::move(payload));
-    }
-
-    return payloads;
-  }
-
-  std::vector<GameServer::PreparedPayload> GameServer::serializeJobs(std::vector<RoomSerializationJob> &jobs)
-  {
-    std::vector<PreparedPayload> out;
-    if (jobs.empty())
-    {
-      return out;
-    }
-
-    // A single room (or no pool) is cheaper to serialize inline than to hand
-    // off to workers.
-    if (jobs.size() == 1 || serializationPool_.empty())
-    {
-      for (const auto &job : jobs)
-      {
-        auto part = serializeRoomPayloads(job);
-        out.insert(out.end(), std::make_move_iterator(part.begin()), std::make_move_iterator(part.end()));
-      }
-      return out;
-    }
-
-    // Rooms are independent: serialize them in parallel across the pool and
-    // block until every job finishes. Referenced locals outlive the wait.
-    std::vector<std::vector<PreparedPayload>> results(jobs.size());
-    std::latch done(static_cast<std::ptrdiff_t>(jobs.size()));
-    {
-      std::lock_guard<std::mutex> lk(serializationMutex_);
-      for (std::size_t i = 0; i < jobs.size(); ++i)
-      {
-        serializationTasks_.push([this, &jobs, &results, &done, i]() {
-          try
-          {
-            results[i] = serializeRoomPayloads(jobs[i]);
-          }
-          catch (...)
-          {
-            // A failed room leaves an empty payload set; never skip count_down.
-          }
-          done.count_down();
-        });
-      }
-    }
-    serializationCv_.notify_all();
-    done.wait();
-
-    std::size_t total = 0;
-    for (const auto &result : results)
-    {
-      total += result.size();
-    }
-    out.reserve(total);
-    for (auto &result : results)
-    {
-      out.insert(out.end(), std::make_move_iterator(result.begin()), std::make_move_iterator(result.end()));
-    }
-    return out;
-  }
-
-  void GameServer::startSerializationPool()
-  {
-    if (!serializationPool_.empty())
-    {
-      return;
-    }
-    const unsigned hw = std::thread::hardware_concurrency();
-    std::size_t poolSize = hw > 4 ? hw / 2 : 2;
-    poolSize = std::min<std::size_t>(std::max<std::size_t>(poolSize, 1), 8);
-
-    {
-      std::lock_guard<std::mutex> lk(serializationMutex_);
-      serializationStop_ = false;
-    }
-    for (std::size_t i = 0; i < poolSize; ++i)
-    {
-      serializationPool_.emplace_back([this]() {
-        for (;;)
-        {
-          std::function<void()> task;
-          {
-            std::unique_lock<std::mutex> lk(serializationMutex_);
-            serializationCv_.wait(lk, [this]() { return serializationStop_ || !serializationTasks_.empty(); });
-            if (serializationStop_ && serializationTasks_.empty())
-            {
-              return;
-            }
-            task = std::move(serializationTasks_.front());
-            serializationTasks_.pop();
-          }
-          try
-          {
-            task();
-          }
-          catch (...)
-          {
-            // Workers never propagate; a failed task already counted down.
-          }
-        }
-      });
-    }
-  }
-
-  void GameServer::stopSerializationPool()
-  {
-    {
-      std::lock_guard<std::mutex> lk(serializationMutex_);
-      serializationStop_ = true;
-    }
-    serializationCv_.notify_all();
-    for (auto &worker : serializationPool_)
-    {
-      if (worker.joinable())
-      {
-        worker.join();
-      }
-    }
-    serializationPool_.clear();
-    std::queue<std::function<void()>> empty;
-    std::swap(serializationTasks_, empty);
   }
 
   void GameServer::send(ClientConnection *session, const nlohmann::json &message)
@@ -2827,492 +1432,5 @@ namespace arena
         std::cerr << "send failed: " << e.what() << '\n';
       }
     }
-  }
-
-  std::string GameServer::randomColor()
-  {
-    static const std::vector<std::string> palette = {
-        "#66ccff", "#ffcc66", "#7af59b", "#ff7aa8", "#c9a7ff",
-        "#f5f06b", "#62e6d8", "#ff9d66", "#a6ff66", "#e6e6e6"};
-    std::uniform_int_distribution<std::size_t> dist(0, palette.size() - 1);
-    return palette[dist(rng_)];
-  }
-
-  GameServer::Orb GameServer::spawnOrbLocked(RoomState &room)
-  {
-    static const std::vector<std::string> colors = {
-        "#66ccff", "#ffcc66", "#7af59b", "#ff7aa8", "#f5f06b"};
-
-    std::uniform_real_distribution<double> xdist(40.0, world_.width() - 40.0);
-    std::uniform_real_distribution<double> ydist(40.0, world_.height() - 40.0);
-    std::uniform_int_distribution<int> valueDist(0, 9);
-    std::uniform_int_distribution<std::size_t> colorDist(0, colors.size() - 1);
-
-    Orb orb;
-    orb.id = "o-" + std::to_string(room.nextOrbNumber++);
-    orb.value = valueDist(rng_) == 0 ? 15 : 5;
-    orb.color = orb.value > 5 ? "#f5f06b" : colors[colorDist(rng_)];
-
-    for (int attempt = 0; attempt < 120; ++attempt)
-    {
-      const double x = xdist(rng_);
-      const double y = ydist(rng_);
-      if (!world_.collides(x, y, orbRadius_ + 8.0))
-      {
-        orb.x = x;
-        orb.y = y;
-        return orb;
-      }
-    }
-
-    orb.x = world_.width() * 0.5;
-    orb.y = world_.height() * 0.5 - 220.0;
-    return orb;
-  }
-
-  GameServer::Powerup GameServer::spawnPowerupLocked(RoomState &room)
-  {
-    std::uniform_real_distribution<double> xdist(60.0, world_.width() - 60.0);
-    std::uniform_real_distribution<double> ydist(60.0, world_.height() - 60.0);
-
-    Powerup powerup;
-    powerup.id = "u-" + std::to_string(room.nextPowerupNumber++);
-
-    for (int attempt = 0; attempt < 120; ++attempt)
-    {
-      const double x = xdist(rng_);
-      const double y = ydist(rng_);
-      if (!world_.collides(x, y, powerupRadius_ + 8.0))
-      {
-        powerup.x = x;
-        powerup.y = y;
-        return powerup;
-      }
-    }
-
-    powerup.x = world_.width() * 0.5 + 260.0;
-    powerup.y = world_.height() * 0.5;
-    return powerup;
-  }
-
-  GameServer::Hazard GameServer::spawnHazardLocked(RoomState &room)
-  {
-    static const std::vector<std::string> colors = {
-        "#ff5c8a", "#ff7a5c", "#f54768"};
-
-    std::uniform_real_distribution<double> xdist(hazardRadius_ + 60.0, world_.width() - hazardRadius_ - 60.0);
-    std::uniform_real_distribution<double> ydist(hazardRadius_ + 60.0, world_.height() - hazardRadius_ - 60.0);
-    std::uniform_int_distribution<std::size_t> colorDist(0, colors.size() - 1);
-
-    Hazard hazard;
-    hazard.id = "h-" + std::to_string(room.nextHazardNumber++);
-    hazard.radius = hazardRadius_;
-    hazard.penaltyPerSecond = hazardPenaltyPerSecond_;
-    hazard.color = colors[colorDist(rng_)];
-
-    for (int attempt = 0; attempt < 160; ++attempt)
-    {
-      const double x = xdist(rng_);
-      const double y = ydist(rng_);
-      if (world_.collides(x, y, hazard.radius + 12.0))
-      {
-        continue;
-      }
-
-      const bool overlapsOrb = std::any_of(room.orbs.begin(), room.orbs.end(), [&](const Orb &orb)
-                                           { return distanceSq(x, y, orb.x, orb.y) < (hazard.radius + orbRadius_ + 30.0) * (hazard.radius + orbRadius_ + 30.0); });
-      const bool overlapsPowerup = std::any_of(room.powerups.begin(), room.powerups.end(), [&](const Powerup &powerup)
-                                               { return distanceSq(x, y, powerup.x, powerup.y) < (hazard.radius + powerupRadius_ + 40.0) * (hazard.radius + powerupRadius_ + 40.0); });
-      const bool overlapsControl = distanceSq(x, y, controlZoneX_, controlZoneY_) < (hazard.radius + controlZoneRadius_ + 70.0) * (hazard.radius + controlZoneRadius_ + 70.0);
-      const bool overlapsHazard = std::any_of(room.hazards.begin(), room.hazards.end(), [&](const Hazard &other)
-                                              { return distanceSq(x, y, other.x, other.y) < (hazard.radius + other.radius + 95.0) * (hazard.radius + other.radius + 95.0); });
-      if (!overlapsOrb && !overlapsPowerup && !overlapsControl && !overlapsHazard)
-      {
-        hazard.x = x;
-        hazard.y = y;
-        return hazard;
-      }
-    }
-
-    hazard.x = world_.width() * 0.5 - 330.0 + static_cast<double>(room.hazards.size()) * 115.0;
-    hazard.y = world_.height() * 0.5 + 260.0;
-    return hazard;
-  }
-
-  nlohmann::json GameServer::healthJson() const
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto detachedHumans = static_cast<std::size_t>(std::count_if(players_.begin(), players_.end(), [](const auto &entry)
-                                                                       { return !entry.second.bot && entry.second.detached(); }));
-    return {
-        {"status", "ok"},
-        {"service", "vix-arena"},
-        {"players", players_.size()},
-        {"humans", humanCountLocked()},
-        {"detachedHumans", detachedHumans},
-        {"bots", botCountLocked()},
-        {"uptimeSeconds", uptimeSeconds(startedAt_)}};
-  }
-
-  nlohmann::json GameServer::readyJson() const
-  {
-    const PersistenceStatus persistenceStatus = persistence_ ? persistence_->status() : PersistenceStatus{};
-    const bool persistenceReady = !persistenceStatus.configured || persistenceStatus.enabled;
-    return {
-        {"status", persistenceReady ? "ok" : "degraded"},
-        {"service", "vix-arena"},
-        {"ready", persistenceReady},
-        {"persistence", {
-                            {"postgresConfigured", persistenceStatus.configured},
-                            {"postgresEnabled", persistenceStatus.enabled},
-                            {"postgresSchemaVersion", persistenceStatus.schemaVersion},
-                            {"postgresQueuedWrites", persistenceStatus.queuedWrites},
-                            {"postgresFailedWrites", persistenceStatus.failedWrites},
-                            {"postgresLastError", persistenceStatus.lastError.empty() ? "" : "see service logs"},
-                        }}};
-  }
-
-  nlohmann::json GameServer::stateJson(const std::string &roomCode) const
-  {
-    const std::string roomCodeNormalized = roomCode.empty() ? "public" : sanitizeRoomCode(roomCode);
-    std::lock_guard<std::mutex> lock(mutex_);
-    const RoomState *room = roomStateLocked(roomCodeNormalized);
-    const RoomState emptyRoom;
-    const RoomState &roomRef = room ? *room : emptyRoom;
-    std::size_t players = 0;
-    std::size_t humans = 0;
-    std::size_t bots = 0;
-    for (const auto &[_, player] : players_)
-    {
-      if (player.roomCode != roomCodeNormalized || player.detached())
-      {
-        continue;
-      }
-      ++players;
-      player.bot ? ++bots : ++humans;
-    }
-    return {
-        {"service", "vix-arena"},
-        {"room", roomCodeNormalized},
-        {"players", players},
-        {"humans", humans},
-        {"bots", bots},
-        {"world", worldSummary(world_)},
-        {"orbs", orbsJsonLocked(roomRef)},
-        {"powerups", powerupsJsonLocked(roomRef)},
-        {"hazards", hazardsJsonLocked(roomRef)},
-        {"controlZone", controlZoneJson()},
-        {"round", roundJsonLocked(roomRef)},
-        {"events", eventsJsonLocked(roomRef)}};
-  }
-
-  nlohmann::json GameServer::statsJson(const std::string &roomCode) const
-  {
-    const std::string roomCodeNormalized = roomCode.empty() ? "" : sanitizeRoomCode(roomCode);
-    const bool roomScoped = !roomCodeNormalized.empty();
-    std::vector<std::uint64_t> tickSamples;
-    tickSamples.reserve(tickDurationSampleLimit_);
-    const PersistenceStatus persistenceStatus = persistence_ ? persistence_->status() : PersistenceStatus{};
-    std::lock_guard<std::mutex> lock(mutex_);
-    tickSamples.assign(recentTickDurationsUs_.begin(), recentTickDurationsUs_.end());
-    const RoomState *room = roomStateLocked(roomScoped ? roomCodeNormalized : "public");
-    const std::uint64_t roundNumber = room ? room->roundNumber : 1;
-    const std::size_t humanPlayers = roomScoped ? humanCountLocked(roomCodeNormalized) : humanCountLocked();
-    const std::size_t botPlayers = roomScoped ? botCountLocked(roomCodeNormalized) : botCountLocked();
-    const std::size_t connectedPlayers = roomScoped ? humanPlayers + botPlayers : players_.size();
-    return {
-        {"service", "vix-arena"},
-        {"scope", roomScoped ? "room" : "global"},
-        {"room", roomScoped ? nlohmann::json(roomCodeNormalized) : nlohmann::json(nullptr)},
-        {"connectedPlayers", connectedPlayers},
-        {"humanPlayers", humanPlayers},
-        {"botPlayers", botPlayers},
-        {"spectators", roomScoped ? spectatorCountLocked(roomCodeNormalized) : spectators_.size()},
-        {"globalConnectedPlayers", players_.size()},
-        {"globalHumanPlayers", humanCountLocked()},
-        {"globalBotPlayers", botCountLocked()},
-        {"maxPlayers", limits_.maxPlayersPerRoom},
-        {"maxActiveRooms", limits_.maxActiveRooms},
-        {"uptimeSeconds", uptimeSeconds(startedAt_)},
-        {"tickRateTarget", tickRateTarget_},
-        {"protocolVersion", protocolVersion},
-        {"totalConnectionsSinceStart", totalConnections_},
-        {"totalChatMessagesSinceStart", totalChatMessages_},
-        {"totalOrbPickupsSinceStart", totalOrbPickups_},
-        {"totalControlZonePointsSinceStart", totalControlZonePoints_},
-        {"totalPowerupsSinceStart", totalPowerupsSinceStart_},
-        {"totalHazardDamageSinceStart", totalHazardDamage_},
-        {"totalQuestsCompletedSinceStart", totalQuestsCompleted_},
-        {"totalBumpsSinceStart", totalBumpsSinceStart_},
-        {"roundNumber", roundNumber},
-        {"totalRoundsCompletedSinceStart", totalRoundsCompleted_},
-        {"persistence", {
-                            {"enabled", !stateFile_.empty() || persistenceStatus.enabled},
-                            {"jsonFileEnabled", !stateFile_.empty()},
-                            {"postgresConfigured", persistenceStatus.configured},
-                            {"postgresEnabled", persistenceStatus.enabled},
-                            {"postgresQueuedWrites", persistenceStatus.queuedWrites},
-                            {"postgresSavedMatches", persistenceStatus.savedMatches},
-                            {"postgresFailedWrites", persistenceStatus.failedWrites},
-                            {"postgresSchemaVersion", persistenceStatus.schemaVersion},
-                            {"postgresLastError", persistenceStatus.lastError.empty() ? "" : "see service logs"},
-                            {"leaderboardEntries", leaderboard_.size()},
-                            {"matchHistorySize", matchHistory_.size()},
-                        }},
-        {"totalTicksSinceStart", totalTicks_},
-        {"tickDurationUs", {
-                               {"p50", percentile(tickSamples, 50.0)},
-                               {"p95", percentile(tickSamples, 95.0)},
-                               {"p99", percentile(tickSamples, 99.0)},
-                               {"max", maxTickDurationUs_},
-                           }},
-        {"websocket", {
-                          {"activeConnections", sessionAbuse_.size()},
-                          {"activeRemoteAddresses", connectionsByIp_.size()},
-                          {"activeSpectators", spectators_.size()},
-                          {"activeRooms", rooms_.size()},
-                          {"maxPlayersPerRoom", limits_.maxPlayersPerRoom},
-                          {"maxActiveRooms", limits_.maxActiveRooms},
-                          {"benchmarkMaxPlayersPerRoom", limits_.benchmarkMaxPlayersPerRoom},
-                          {"maxConnectionsPerIp", limits_.maxConnectionsPerIp},
-                          {"messageBurst", limits_.wsMessageBurst},
-                          {"messageRefillPerSecond", limits_.wsMessageRefillPerSecond},
-                          {"maxInvalidMessagesPerConnection", limits_.maxInvalidMessagesPerConnection},
-                          {"benchmarkSourceIps", limits_.benchmarkSourceIps.size()},
-                          {"benchmarkMaxConnectionsPerIp", limits_.benchmarkMaxConnectionsPerIp},
-                          {"benchmarkMessageBurst", limits_.benchmarkWsMessageBurst},
-                          {"benchmarkMessageRefillPerSecond", limits_.benchmarkWsMessageRefillPerSecond},
-                          {"messagesReceived", totalMessagesReceived_.load()},
-                          {"messageBytesReceived", totalMessageBytesReceived_.load()},
-                          {"messagesSent", totalMessagesSent_.load()},
-                          {"messageBytesSent", totalMessageBytesSent_.load()},
-                          {"snapshotsSent", totalSnapshotsSent_.load()},
-                          {"snapshotBytesSent", totalSnapshotBytesSent_.load()},
-                          {"snapshotDeltasSent", totalSnapshotDeltasSent_.load()},
-                          {"snapshotDeltaBytesSent", totalSnapshotDeltaBytesSent_.load()},
-                          {"rejectedMessages", totalRejectedMessages_.load()},
-                          {"rateLimitRejects", totalRateLimitRejects_.load()},
-                          {"rejectedConnections", totalRejectedConnections_.load()},
-                          {"protocolViolations", totalProtocolViolations_.load()},
-                          {"sendFailures", totalSendFailures_.load()},
-                      }}};
-  }
-
-  nlohmann::json GameServer::roomsJson() const
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    struct RoomCounts
-    {
-      int players{0};
-      int humans{0};
-      int bots{0};
-    };
-
-    std::unordered_map<std::string, RoomCounts> rooms;
-    for (const auto &[_, player] : players_)
-    {
-      if (player.detached())
-      {
-        continue;
-      }
-      auto &room = rooms[player.roomCode.empty() ? "public" : player.roomCode];
-      ++room.players;
-      if (player.bot)
-      {
-        ++room.bots;
-      }
-      else
-      {
-        ++room.humans;
-      }
-    }
-
-    RoomCounts privateCounts;
-    std::size_t privateRooms = 0;
-    nlohmann::json result = {
-        {"service", "vix-arena"},
-        {"updatedAt", isoTimestampUtc()},
-        {"activeRooms", rooms.size()},
-        {"listedRooms", 0},
-        {"hiddenRooms", 0},
-        {"rooms", nlohmann::json::array()},
-    };
-    for (const auto &[code, room] : rooms)
-    {
-      if (code == "public")
-      {
-        result["rooms"].push_back({
-            {"code", "public"},
-            {"listed", true},
-            {"players", room.players},
-            {"humans", room.humans},
-            {"bots", room.bots},
-        });
-        continue;
-      }
-
-      ++privateRooms;
-      privateCounts.players += room.players;
-      privateCounts.humans += room.humans;
-      privateCounts.bots += room.bots;
-    }
-
-    if (privateRooms > 0)
-    {
-      result["rooms"].push_back({
-          {"code", nullptr},
-          {"label", privateRooms == 1 ? "private room" : "private rooms"},
-          {"listed", false},
-          {"roomCount", privateRooms},
-          {"players", privateCounts.players},
-          {"humans", privateCounts.humans},
-          {"bots", privateCounts.bots},
-      });
-    }
-    result["listedRooms"] = std::count_if(result["rooms"].begin(), result["rooms"].end(), [](const nlohmann::json &room)
-                                          { return room.value("listed", false); });
-    result["hiddenRooms"] = privateRooms;
-    std::sort(result["rooms"].begin(), result["rooms"].end(), [](const nlohmann::json &left, const nlohmann::json &right)
-              {
-                if (left.value("listed", false) != right.value("listed", false))
-                  return left.value("listed", false);
-                const std::string leftCode = left.contains("code") && left.at("code").is_string() ? left.at("code").get<std::string>() : "";
-                const std::string rightCode = right.contains("code") && right.at("code").is_string() ? right.at("code").get<std::string>() : "";
-                return leftCode < rightCode;
-              });
-    return result;
-  }
-
-  nlohmann::json GameServer::leaderboardJson(const std::string &roomCode) const
-  {
-    const std::string room = roomCode.empty() ? "" : sanitizeRoomCode(roomCode);
-    if (persistence_ && persistence_->enabled())
-    {
-      try
-      {
-        return persistence_->leaderboardJson(10, room);
-      }
-      catch (const std::exception &e)
-      {
-        std::cerr << "PostgreSQL leaderboard read failed, falling back to JSON state: " << e.what() << '\n';
-      }
-    }
-
-    std::lock_guard<std::mutex> lock(mutex_);
-    return leaderboardJsonLocked(10, room);
-  }
-
-  nlohmann::json GameServer::matchesJson(const std::string &roomCode) const
-  {
-    const std::string room = roomCode.empty() ? "" : sanitizeRoomCode(roomCode);
-    if (persistence_ && persistence_->enabled())
-    {
-      try
-      {
-        return persistence_->matchesJson(20, room);
-      }
-      catch (const std::exception &e)
-      {
-        std::cerr << "PostgreSQL matches read failed, falling back to JSON state: " << e.what() << '\n';
-      }
-    }
-
-    std::lock_guard<std::mutex> lock(mutex_);
-    return matchesJsonLocked(20, room);
-  }
-
-  std::string GameServer::metricsText() const
-  {
-    std::vector<std::uint64_t> tickSamples;
-    std::size_t connectedPlayers = 0;
-    std::size_t humanPlayers = 0;
-    std::size_t botPlayers = 0;
-    std::uint64_t uptime = 0;
-    std::uint64_t totalTicks = 0;
-    std::uint64_t maxTickDurationUs = 0;
-    std::uint64_t totalConnections = 0;
-    std::uint64_t totalChatMessages = 0;
-    std::uint64_t totalOrbPickups = 0;
-    std::uint64_t totalPowerups = 0;
-    std::uint64_t totalQuests = 0;
-    std::uint64_t totalBumps = 0;
-    std::uint64_t totalRounds = 0;
-    std::uint64_t totalControlPoints = 0;
-    std::uint64_t totalHazardDamage = 0;
-    std::size_t leaderboardEntries = 0;
-    std::size_t matchHistorySize = 0;
-    std::size_t activeWsConnections = 0;
-    std::size_t activeRemoteAddresses = 0;
-    PersistenceStatus persistenceStatus = persistence_ ? persistence_->status() : PersistenceStatus{};
-
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      connectedPlayers = players_.size();
-      humanPlayers = humanCountLocked();
-      botPlayers = botCountLocked();
-      uptime = static_cast<std::uint64_t>(uptimeSeconds(startedAt_));
-      totalTicks = totalTicks_;
-      maxTickDurationUs = maxTickDurationUs_;
-      totalConnections = totalConnections_;
-      totalChatMessages = totalChatMessages_;
-      totalOrbPickups = totalOrbPickups_;
-      totalPowerups = totalPowerupsSinceStart_;
-      totalQuests = totalQuestsCompleted_;
-      totalBumps = totalBumpsSinceStart_;
-      totalRounds = totalRoundsCompleted_;
-      totalControlPoints = totalControlZonePoints_;
-      totalHazardDamage = totalHazardDamage_;
-      leaderboardEntries = leaderboard_.size();
-      matchHistorySize = matchHistory_.size();
-      activeWsConnections = sessionAbuse_.size();
-      activeRemoteAddresses = connectionsByIp_.size();
-      tickSamples.assign(recentTickDurationsUs_.begin(), recentTickDurationsUs_.end());
-    }
-
-    std::ostringstream out;
-    appendMetric(out, "vix_arena_up", "Service health, 1 when process is responding.", "gauge", std::uint64_t{1});
-    appendMetric(out, "vix_arena_uptime_seconds", "Seconds since process start.", "counter", uptime);
-    appendMetric(out, "vix_arena_players_connected", "Current connected players including bots.", "gauge", static_cast<std::uint64_t>(connectedPlayers));
-    appendMetric(out, "vix_arena_players_human", "Current connected human players.", "gauge", static_cast<std::uint64_t>(humanPlayers));
-    appendMetric(out, "vix_arena_players_bot", "Current connected bot players.", "gauge", static_cast<std::uint64_t>(botPlayers));
-    appendMetric(out, "vix_arena_connections_total", "Total WebSocket connections opened.", "counter", totalConnections);
-    appendMetric(out, "vix_arena_ws_active_connections", "Current accepted WebSocket connections.", "gauge", static_cast<std::uint64_t>(activeWsConnections));
-    appendMetric(out, "vix_arena_ws_active_remote_addresses", "Current distinct remote addresses with accepted WebSocket connections.", "gauge", static_cast<std::uint64_t>(activeRemoteAddresses));
-    appendMetric(out, "vix_arena_ws_rejected_connections_total", "Total WebSocket connections rejected before entering the arena.", "counter", totalRejectedConnections_.load());
-    appendMetric(out, "vix_arena_ws_messages_received_total", "Total WebSocket messages received.", "counter", totalMessagesReceived_.load());
-    appendMetric(out, "vix_arena_ws_message_bytes_received_total", "Total WebSocket message bytes received.", "counter", totalMessageBytesReceived_.load());
-    appendMetric(out, "vix_arena_ws_messages_sent_total", "Total WebSocket messages sent.", "counter", totalMessagesSent_.load());
-    appendMetric(out, "vix_arena_ws_message_bytes_sent_total", "Total WebSocket message bytes sent.", "counter", totalMessageBytesSent_.load());
-    appendMetric(out, "vix_arena_ws_snapshots_sent_total", "Total WebSocket snapshots sent.", "counter", totalSnapshotsSent_.load());
-    appendMetric(out, "vix_arena_ws_snapshot_bytes_sent_total", "Total WebSocket snapshot bytes sent.", "counter", totalSnapshotBytesSent_.load());
-    appendMetric(out, "vix_arena_ws_snapshot_deltas_sent_total", "Total WebSocket snapshot deltas sent.", "counter", totalSnapshotDeltasSent_.load());
-    appendMetric(out, "vix_arena_ws_snapshot_delta_bytes_sent_total", "Total WebSocket snapshot delta bytes sent.", "counter", totalSnapshotDeltaBytesSent_.load());
-    appendMetric(out, "vix_arena_ws_rejected_messages_total", "Total rejected WebSocket messages that returned an error.", "counter", totalRejectedMessages_.load());
-    appendMetric(out, "vix_arena_ws_protocol_violations_total", "Total invalid WebSocket protocol messages.", "counter", totalProtocolViolations_.load());
-    appendMetric(out, "vix_arena_rate_limit_rejections_total", "Total input or chat messages rejected by rate limits.", "counter", totalRateLimitRejects_.load());
-    appendMetric(out, "vix_arena_send_failures_total", "Total WebSocket send failures.", "counter", totalSendFailures_.load());
-    appendMetric(out, "vix_arena_ticks_total", "Total authoritative game loop ticks.", "counter", totalTicks);
-    appendMetric(out, "vix_arena_tick_duration_microseconds_p50", "Recent tick duration p50 in microseconds.", "gauge", percentile(tickSamples, 50.0));
-    appendMetric(out, "vix_arena_tick_duration_microseconds_p95", "Recent tick duration p95 in microseconds.", "gauge", percentile(tickSamples, 95.0));
-    appendMetric(out, "vix_arena_tick_duration_microseconds_p99", "Recent tick duration p99 in microseconds.", "gauge", percentile(tickSamples, 99.0));
-    appendMetric(out, "vix_arena_tick_duration_microseconds_max", "Maximum tick duration observed in microseconds.", "gauge", maxTickDurationUs);
-    appendMetric(out, "vix_arena_chat_messages_total", "Total accepted chat messages.", "counter", totalChatMessages);
-    appendMetric(out, "vix_arena_orb_pickups_total", "Total orb pickups.", "counter", totalOrbPickups);
-    appendMetric(out, "vix_arena_powerup_pickups_total", "Total powerup pickups.", "counter", totalPowerups);
-    appendMetric(out, "vix_arena_quests_completed_total", "Total Orb Run quests completed.", "counter", totalQuests);
-    appendMetric(out, "vix_arena_bumps_total", "Total dash bumps that stole points.", "counter", totalBumps);
-    appendMetric(out, "vix_arena_rounds_completed_total", "Total rounds completed.", "counter", totalRounds);
-    appendMetric(out, "vix_arena_control_zone_points_total", "Total points awarded by control zone.", "counter", totalControlPoints);
-    appendMetric(out, "vix_arena_hazard_damage_total", "Total score points removed by danger zones.", "counter", totalHazardDamage);
-    appendMetric(out, "vix_arena_leaderboard_entries", "Current persistent leaderboard entries.", "gauge", static_cast<std::uint64_t>(leaderboardEntries));
-    appendMetric(out, "vix_arena_match_history_entries", "Current persistent match history entries.", "gauge", static_cast<std::uint64_t>(matchHistorySize));
-    appendMetric(out, "vix_arena_postgres_configured", "PostgreSQL persistence is configured.", "gauge", persistenceStatus.configured ? 1 : 0);
-    appendMetric(out, "vix_arena_postgres_enabled", "PostgreSQL persistence is enabled.", "gauge", persistenceStatus.enabled ? 1 : 0);
-    appendMetric(out, "vix_arena_postgres_queued_writes", "Queued PostgreSQL match writes.", "gauge", persistenceStatus.queuedWrites);
-    appendMetric(out, "vix_arena_postgres_saved_matches_total", "Matches saved to PostgreSQL.", "counter", persistenceStatus.savedMatches);
-    appendMetric(out, "vix_arena_postgres_failed_writes_total", "Failed PostgreSQL writes.", "counter", persistenceStatus.failedWrites);
-    appendMetric(out, "vix_arena_postgres_schema_version", "Current PostgreSQL schema migration version.", "gauge", persistenceStatus.schemaVersion);
-
-    return out.str();
   }
 }

@@ -1,13 +1,13 @@
 {
   "name": "vix-arena",
   "version": "1.0.0",
-  "description": "VixArena is a real-time 2D multiplayer arena deployed at `https://vix.micutu.com`. The backend is a C++20 Boost.Beast HTTP/WebSocket server with an authoritative in-memory game loop, bots, abilities, chat, objectives, and a browser canvas frontend.",
+  "description": "Real-time multiplayer arena game: a C++20 server with a browser client.",
   "scripts": {
     "test:e2e": "playwright test",
     "test:load": "node scripts/ws_load_test.mjs",
     "test": "./scripts/ci.sh",
     "test:security": "node scripts/security_regression.mjs",
-    "test:storage": "node --test tests/browser-storage.test.cjs"
+    "test:unit": "node --test \"tests/*.test.js\""
   },
   "repository": {
     "type": "git",
@@ -21,7 +21,7 @@
   ],
   "author": "",
   "license": "ISC",
-  "type": "commonjs",
+  "type": "module",
   "bugs": {
     "url": "https://github.com/Alexandru2984/vix/issues"
   },

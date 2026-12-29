@@ -1,164 +1,122 @@
-# VixArena Protocol
+# VixArena protocol
 
-Current protocol version: `2`
+Protocol version `2`: JSON messages over a WebSocket at `/ws`. The browser `Origin` must be on the server's allowlist. A message may be at most 4096 bytes.
 
-Each `round` object now includes a unique opaque `id`, stable across snapshots
-and reconnects and replaced when the next round starts or a room is recreated.
-It is suitable for deduplicating browser milestones, not for authentication.
+Clients must ignore unknown fields and unknown message types. Fields are only added within a version, so the first clients still work.
 
-Send `{"type":"leave"}` to release a player/spectator immediately without the
-disconnect grace period. The server acknowledges with `{"type":"left",...}`;
-the WebSocket stays available for a fresh `join`. Repeating `leave` is safe.
-
-VixArena uses JSON over WebSocket at `/ws`. The server remains backward compatible with v1 clients that only understand full `snapshot` messages.
-
-## Negotiation
-
-Clients may announce the protocol version and optional features in `join`:
+## Joining
 
 ```json
-{
-  "type": "join",
-  "name": "Micu",
-  "protocolVersion": 2,
-  "supports": ["snapshot_delta"]
-}
+{"type":"join","name":"Ana","room":"public","mode":"rush","color":3,"skin":"ring",
+ "protocolVersion":2,"supports":["snapshot_delta"]}
 ```
 
-The server answers with:
+| Field | Meaning |
+| --- | --- |
+| `name` | At most 18 bytes of UTF-8. Control, bidirectional and invisible characters are removed. A name already used in the room gets a suffix. |
+| `room` | `a-z 0-9 _ -`, at most 24 characters; default `public`. The rooms `public`, `public-crown` and `public-teams` always exist. Any other code opens a private room. |
+| `mode` | `rush`, `crown` or `teams`. Only the player who opens a private room decides it. |
+| `color`, `skin` | Index into the ten player colours and one of `plain ring split stripes star bolt fox target`. Colours already taken in the room are replaced; teams use the team colour. |
+| `spectate` | `true` to watch without playing. |
+| `resume` | Token from an earlier `welcome`, see below. |
+| `supports` | `["snapshot_delta"]` enables deltas. |
+
+The answer is `welcome`:
 
 ```json
-{
-  "type": "welcome",
-  "protocolVersion": 2,
-  "serverTimeMs": 1779035000000,
-  "id": "p-1",
-  "resumeToken": "f3a9c2...",
-  "features": ["snapshot_delta"],
-  "world": {
-    "width": 2000,
-    "height": 1200,
-    "obstacles": []
-  }
-}
+{"type":"welcome","protocolVersion":2,"serverTimeMs":1798536439311,"id":"p-1","room":"public","mode":"rush",
+ "resumeToken":"99ba...","features":["snapshot_delta"],
+ "maps":[{"id":"center","name":"Center Court","width":2000,"height":1200,"obstacles":[{"x":420,"y":260,"w":240,"h":80}]}],
+ "world":{"id":"center","...":"the current map"},
+ "rules":{"playerRadius":18,"speed":235,"boostMultiplier":1.55,"frostMultiplier":0.55,"crownMultiplier":0.92,
+          "magnetRadius":210,"dashDistance":170,"dashCooldownMs":2600,"shieldCooldownMs":10000,"magnetCooldownMs":12000}}
 ```
 
-## Session Resume
+`rules` holds what a client needs to predict its own movement. A refused join is answered with `error`: `arena full`, `too many active rooms`, `too many rooms from your network`, `too many spectators` or `joining too fast`.
 
-`welcome` carries a per-player `resumeToken`. When a connection drops, the server keeps the player detached (hidden from snapshots and excluded from the simulation, score preserved) for a grace period (`RESUME_GRACE_SECONDS`, default 45). A client reconnecting to the same room may present the token in `join`:
+### Resuming
 
-```json
-{"type":"join","name":"Micu","room":"public","resume":"f3a9c2..."}
-```
+When a connection drops, the player disappears from the court but keeps the place and score for `RESUME_GRACE_SECONDS` (45). A `join` for the same room with `resume` set to the token takes the player over again and is answered with `"resumed":true`. The token is a secret for that one player; the reference client keeps it in tab storage.
 
-If the token matches a detached player in that room, the server reattaches the session and answers with the original player `id`, the same `resumeToken`, and `"resumed": true`. Otherwise the join proceeds as a fresh player with a new token. Tokens are bearer secrets scoped to one player slot; clients should store them locally and never share them.
+### Spectators
 
-## Spectators
+A spectator's `welcome` carries `"spectator":true` and no `id` or `resumeToken`. Spectators receive everything players do; their input, abilities, emotes, votes and chat are ignored. An ordinary `join` on the same connection turns a spectator into a player.
 
-A client may join a room as a spectator by setting `"spectate": true` in `join`:
+## Client messages
 
 ```json
-{"type":"join","name":"Watcher","room":"public","spectate":true}
-```
-
-The server answers with a `welcome` carrying `"spectator": true` and **no** `id` or `resumeToken`. Spectators receive the same full/delta snapshots and room broadcasts (chat, events, join/leave) as players, but they are not part of the simulation: their `input`, `ability`, and `chat` messages are ignored, and they never appear in snapshots. Spectator slots are capped per room by the same `maxPlayersPerRoom` limit; a full room answers with `error` `"too many spectators"`.
-
-A spectator promotes itself to a real player by sending an ordinary `join` (without `spectate`) on the same connection; the server drops the spectator record and spawns a player. Spectator counts are exposed as `spectators` in `/api/stats` and `activeSpectators` in the websocket stats block.
-
-## Client Messages
-
-```json
-{"type":"join","name":"Micu","protocolVersion":2,"supports":["snapshot_delta"]}
-{"type":"join","name":"Watcher","room":"public","spectate":true}
-{"type":"input","up":true,"down":false,"left":false,"right":true,"seq":123}
+{"type":"input","ax":0.5,"ay":-1,"seq":42}
 {"type":"ability","ability":"dash"}
-{"type":"ability","ability":"shield"}
-{"type":"ability","ability":"magnet"}
+{"type":"emote","emote":"gg"}
+{"type":"vote","map":"harbor"}
 {"type":"chat","message":"salut"}
 {"type":"ping","t":1710000000000}
 {"type":"resync"}
+{"type":"leave"}
 ```
 
-`seq` is client-owned and echoed as `inputSeq` in player snapshots. That gives clients a stable reconciliation anchor without trusting client-side movement.
+- `input`: a direction with an analog length of at most 1. It stays in force until the next one. The older form with `up`, `down`, `left` and `right` booleans is still accepted. `seq` returns as `inputSeq` in snapshots.
+- `ability`: `dash`, `shield` or `magnet`.
+- `emote`: `hi`, `gg`, `nice`, `oops`, `help` or `catch`; one per second.
+- `vote`: a map from `round.votes`, during the intermission. The last vote counts.
+- `chat`: at most 220 bytes, one per 800 ms, with a shared budget per address.
+- `leave`: frees the place at once and is answered with `left`. The connection stays open for another `join`.
 
-## Full Snapshots
+Connections that never join are closed after `UNJOINED_TIMEOUT_SECONDS`, and repeated invalid messages close the connection.
 
-The first state update after join is always a full snapshot:
+## State
+
+The first state is always a full `snapshot`:
 
 ```json
-{
-  "type": "snapshot",
-  "protocolVersion": 2,
-  "snapshotId": 42,
-  "baseSnapshotId": null,
-  "tick": 1200,
-  "full": true,
-  "serverTimeMs": 1779035000000,
-  "serverTime": "2026-05-17T16:20:00Z",
-  "players": [],
-  "orbs": [],
-  "powerups": [],
-  "hazards": [
-    {"id":"h-1","x":520,"y":760,"radius":46,"penaltyPerSecond":3,"color":"#ff5c8a"}
-  ],
-  "controlZone": {"x":1000,"y":600,"radius":150,"pointsPerSecond":2},
-  "round": {"number":1,"phase":"active","secondsRemaining":180},
-  "events": []
-}
+{"type":"snapshot","full":true,"protocolVersion":2,"snapshotId":21,"baseSnapshotId":null,"tick":23,
+ "serverTimeMs":1798536440339,"serverTime":"2026-12-29T09:27:20Z","room":"public",
+ "players":[{"id":"p-1","name":"Ana","x":1813.3,"y":1158.3,"color":"#ff5a4e","skin":"ring","score":0,"bot":false,
+             "inputSeq":0,"abilities":{"dashCooldownMs":2167},"quest":{"name":"Orb Run","progress":0,"goal":3,"reward":20}}],
+ "orbs":[{"id":"o-1","x":1788,"y":284.2,"value":15,"color":"#ffffff"}],
+ "powerups":[{"id":"u-1","kind":"frost","x":669.9,"y":626.9,"durationSeconds":3,"color":"#8fe9ff"}],
+ "hazards":[{"id":"h-1","x":192.3,"y":989.2,"radius":46,"penaltyPerSecond":3,"color":"#ff5c8a"}],
+ "controlZone":{"x":1000,"y":600,"radius":150,"pointsPerSecond":2},
+ "crown":null,"results":null,
+ "round":{"id":"397e...","number":1,"mode":"rush","map":"center","phase":"active","secondsRemaining":172,
+          "durationSeconds":180,"intermissionSeconds":12,"lastWinner":{"id":"","name":"No winner yet","score":0}},
+ "events":[{"id":1,"type":"join","actorId":"p-1","actor":"Ana","text":"Ana joined the arena","timestamp":"2026-12-29T09:27:19Z"}]}
 ```
 
-## Delta Snapshots
+- Players: `team` (0 or 1) in Teams, `combo` while one is running, and the remaining milliseconds of effects in `boostMs`, `doubleMs`, `slowMs` and `abilities`. Fields for effects that are not running are left out.
+- `powerups[].kind`: `speed`, `double` or `frost`. The golden star is an orb with `"golden":true`.
+- `controlZone` is `null` in Crown; `crown` is `null` in the other modes and otherwise `{"holder":"p-1"}` or, while it lies on the court, `{"holder":null,"x":1000,"y":600}`.
+- `round.id` is unique and stable across reconnects. `round.frenzy` marks the double-points finish, `round.teams` holds both team scores, `round.votes` the vote count per map during the intermission.
+- `results` is set during the intermission: `standings` with one row per player (`score`, `orbs`, `steals`, `zone`, `crown`, `winner`) and `awards` with the keys `collector`, `thief`, `crown` and `zone`.
+- `events[].type`: `join`, `rejoin`, `bump`, `crown`, `crown_steal`, `golden`, `golden_taken`, `zone_move`, `frenzy`, `quest`, `powerup`, `hazard`, `round_start`, `round_end`. `actor`, `actorId`, `target` and `value` let clients build their own text; `text` is an English fallback.
 
-Clients that negotiated `snapshot_delta` receive deltas after their first full snapshot when the delta payload is smaller than the full payload:
+### Deltas
+
+With `snapshot_delta` negotiated, later states arrive as deltas whenever that is smaller:
 
 ```json
-{
-  "type": "snapshot_delta",
-  "protocolVersion": 2,
-  "snapshotId": 43,
-  "baseSnapshotId": 42,
-  "tick": 1201,
-  "full": false,
-  "serverTimeMs": 1779035000050,
-  "players": [],
-  "removedPlayers": [],
-  "orbs": [],
-  "removedOrbs": [],
-  "powerups": [],
-  "removedPowerups": [],
-  "hazards": [],
-  "removedHazards": [],
-  "events": [],
-  "removedEvents": []
-}
+{"type":"snapshot_delta","full":false,"snapshotId":22,"baseSnapshotId":21,"tick":24,"serverTimeMs":1798536440389,
+ "players":[],"removedPlayers":[],"orbs":[],"removedOrbs":[],"powerups":[],"removedPowerups":[],
+ "hazards":[],"removedHazards":[],"events":[],"removedEvents":[]}
 ```
 
-Delta arrays contain full replacement objects for changed or new entities. Removed arrays contain entity IDs. `round` and `controlZone` are included only when changed. Hazards are server-authored danger zones; clients should render them but never decide score damage locally.
+Lists contain complete replacements of new or changed objects and the ids of removed ones. `controlZone`, `crown`, `round` and `results` are present only when they changed; `null` is a value.
 
-If a delta would be larger than the full snapshot, the server sends a full snapshot instead and resets that client's baseline.
+If `baseSnapshotId` is not the last state the client applied, the client discards the delta and sends `resync`. The server then sends a full snapshot.
 
-## Resync
-
-If a client receives a `snapshot_delta` whose `baseSnapshotId` does not match the last snapshot it applied, it must discard the delta and send `{"type":"resync"}`. The server responds with a fresh full `snapshot` and resets that client's delta baseline. Clients should rate limit resync requests (the reference client allows one per 1.5 seconds).
-
-## Server Shutdown
-
-When the server stops (planned restart), it broadcasts a final notice to every connected client before closing the sockets:
+## Other server messages
 
 ```json
-{"type":"server_shutdown","protocolVersion":2,"serverTimeMs":1779035000000,"message":"Server is restarting - reconnecting shortly"}
+{"type":"chat","from":"Ana","message":"salut","timestamp":"2026-12-29T09:27:19Z"}
+{"type":"chat_history","messages":[]}
+{"type":"ability","id":"p-1","ability":"dash"}
+{"type":"emote","id":"p-1","emote":"gg"}
+{"type":"player_joined","id":"p-1","name":"Ana"}
+{"type":"player_left","id":"p-1"}
+{"type":"pong","t":1710000000000}
+{"type":"left"}
+{"type":"error","message":"chat rate limit"}
+{"type":"server_shutdown","message":"Server is restarting - reconnecting shortly"}
 ```
 
-Clients should surface the `message` (the reference client shows a banner) and keep their normal reconnect/backoff behaviour; the socket close follows immediately.
-
-## Compatibility Rules
-
-- Unknown fields must be ignored by clients.
-- Unknown message types should be ignored by clients unless the type is `error`.
-- v1 clients can omit `protocolVersion` and `supports`; they will continue receiving full `snapshot` messages.
-- `serverTimeMs` is Unix epoch milliseconds and is intended for latency and clock-drift measurement.
-- `serverTime` is retained as a readable ISO timestamp for compatibility and debugging.
-
-## Observability
-
-Protocol traffic is exposed in `/api/stats` and `/metrics`, including message counts, bytes, full snapshots, delta snapshots, rejected messages, and rate-limit rejections.
+After `server_shutdown` the connection closes. Clients reconnect with their normal backoff.
