@@ -454,6 +454,28 @@ namespace
       requireEq(arena::sanitizeDisplayName(std::string(name)), std::string(name), "bot names are valid display names");
   }
 
+  void weekendEventsFollowTheCalendar()
+  {
+    using namespace std::chrono;
+    const auto at = [](year_month_day day, int hour)
+    { return system_clock::time_point(sys_days(day)) + hours(hour); };
+    const auto friday = arena::eventWindow(at(2027y / January / 1, 23));
+    require(!friday.active(at(2027y / January / 1, 23)), "Friday evening is not the weekend yet");
+    requireEq(friday.startsAt, sys_days(2027y / January / 2), "the next event starts on Saturday");
+    for (const int hour : {0, 24, 47})
+    {
+      const auto window = arena::eventWindow(at(2027y / January / 2, hour));
+      require(window.active(at(2027y / January / 2, hour)) && window.event == friday.event && window.startsAt == friday.startsAt, "one event lasts the whole weekend");
+    }
+    const auto monday = arena::eventWindow(at(2027y / January / 4, 0));
+    require(!monday.active(at(2027y / January / 4, 0)), "Monday is a normal day");
+    std::set<arena::WeeklyEvent> seen;
+    for (int week = 0; week < 3; ++week)
+      seen.insert(arena::eventWindow(at(2027y / January / 2, week * 7 * 24)).event);
+    requireEq(seen.size(), arena::weeklyEvents.size(), "every event gets its turn");
+    require(!arena::eventFromId("auto") && arena::eventFromId("gold") == arena::WeeklyEvent::Gold, "event ids are a closed list");
+  }
+
   void botsCoverEveryStyleAndAdapt()
   {
     requireEq(arena::adaptedBotLevel(1, 200, 100), 2, "a dominant player meets harder bots");
@@ -1150,6 +1172,7 @@ int main()
     run("match history hides private room codes", matchHistoryHidesPrivateRoomCodes);
     run("every map is playable", everyMapIsPlayable);
     run("rule vocabularies are closed", ruleVocabulariesAreClosed);
+    run("weekend events follow the calendar", weekendEventsFollowTheCalendar);
     run("bots cover every style and adapt", botsCoverEveryStyleAndAdapt);
     run("leaderboard periods filter old matches", leaderboardPeriodsFilterOldMatches);
     run("world bounds, collisions, and spawns are stable", worldBoundsCollisionsAndSpawnsAreStable);

@@ -51,6 +51,8 @@ namespace arena
       bool runDatabaseMigrations{true};
       int roundSeconds{180};
       int intermissionSeconds{12};
+      // "auto" follows the calendar; "off" or an event id overrides it.
+      std::string weeklyEvent{"off"};
     };
 
     explicit GameServer(std::filesystem::path dataDir = {}, std::string databaseUrl = {}, std::filesystem::path migrationsDir = {});
@@ -150,6 +152,7 @@ namespace arena
 
       GameMode mode{GameMode::Rush};
       std::size_t map{0};
+      std::optional<WeeklyEvent> event;
       double zoneX{controlZoneX_};
       double zoneY{controlZoneY_};
       std::chrono::steady_clock::time_point zoneMovesAt;
@@ -309,6 +312,7 @@ namespace arena
     void handleCrownLocked(RoomState &room, const std::string &roomCode, double dt);
     void dropCrownLocked(RoomState &room);
     void updateRoomFeaturesLocked(RoomState &room, const std::string &roomCode, std::chrono::steady_clock::time_point now);
+    [[nodiscard]] std::optional<WeeklyEvent> currentEvent() const;
     void resetRoomObjectsLocked(RoomState &room, std::chrono::steady_clock::time_point now);
     void collectOrbLocked(RoomState &room, Player &player, const Orb &orb, std::chrono::steady_clock::time_point now);
     void applyPowerupLocked(Player &player, const Powerup &powerup, std::chrono::steady_clock::time_point now);
@@ -455,6 +459,13 @@ namespace arena
     static constexpr int frenzySeconds_{30};
     static constexpr int goldenOrbValue_{40};
     static constexpr int goldenOrbIntervalSeconds_{40};
+    // Gold event: more stars, worth less each.
+    static constexpr std::ptrdiff_t goldRushOrbs_{8};
+    static constexpr int goldRushValue_{20};
+    static constexpr int goldRushIntervalSeconds_{1};
+    static constexpr int turboDashCooldownMs_{1300};
+    // How quickly a player on ice takes up a new direction, per second.
+    static constexpr double iceGrip_{2.4};
     static constexpr int zoneMoveSeconds_{45};
     static constexpr int comboWindowMs_{2500};
     static constexpr int comboMaxBonus_{5};

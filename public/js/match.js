@@ -80,12 +80,18 @@ export class Match {
     return this.inputs[0];
   }
 
+  // Length of an ability's cooldown in this round.
+  cooldown(ability) {
+    return this.rules[ability === "dash" && this.state.round.event === "turbo" ? "turboDashCooldownMs" : `${ability}CooldownMs`];
+  }
+
   movement(me) {
     const { rules, state } = this;
     return {
       radius: rules.playerRadius,
       dashDistance: rules.dashDistance,
       phasing: Boolean(me.abilities.shieldMs),
+      grip: state.round.event === "ice" ? rules.iceGrip : 0,
       speed: rules.speed * (me.boostMs ? rules.boostMultiplier : 1) * (me.slowMs ? rules.frostMultiplier : 1) *
         (state.crown?.holder === me.id ? rules.crownMultiplier : 1)
     };
@@ -111,7 +117,7 @@ export class Match {
   reconcile(now) {
     const { me } = this;
     if (!me) { this.predicted = null; return; }
-    const next = { x: me.x, y: me.y };
+    const next = { x: me.x, y: me.y, vx: me.vx, vy: me.vy };
     const movement = this.movement(me);
     const step = 1000 / 60;
     const delay = Math.min(this.rtt, 400) + 25;

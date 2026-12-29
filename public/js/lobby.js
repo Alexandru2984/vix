@@ -1,4 +1,5 @@
 import { $, el, setText } from "./dom.js";
+import { eventSummaries } from "./hud.js";
 import { formatNumber, lang, t } from "./i18n.js";
 import { achievements, skinLevels } from "./progress.js";
 import { local, session } from "./storage.js";
@@ -104,11 +105,14 @@ export class Lobby {
     try {
       const response = await fetch("/api/rooms");
       if (!response.ok) return;
-      const { rooms } = await response.json();
+      const { rooms, event } = await response.json();
       for (const room of rooms) {
         const label = room.code && document.querySelector(`[data-online="${CSS.escape(room.code)}"]`);
         if (label) setText(label, room.humans ? t("{n} online", { n: room.humans }) : t("vs bots"));
       }
+      $("eventNote").hidden = !event;
+      $("eventNote").classList.toggle("active", Boolean(event?.active));
+      if (event) setText($("eventNote"), t(event.active ? "This weekend: {rule}" : "From Saturday: {rule}", { rule: t(eventSummaries[event.id]) }));
     } catch { /* counts are optional */ }
   }
 

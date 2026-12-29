@@ -78,16 +78,37 @@ namespace arena
                            (room.crownHolder == player.id ? crownHolderMultiplier_ : 1.0);
       const bool phasing = now < player.shieldUntil;
 
-      double candidateX = player.x + dx * speed * dt;
+      double vx = dx * speed;
+      double vy = dy * speed;
+      if (room.event == WeeklyEvent::Ice)
+      {
+        const double grip = 1.0 - std::exp(-iceGrip_ * dt);
+        vx = player.vx += (vx - player.vx) * grip;
+        vy = player.vy += (vy - player.vy) * grip;
+        if (std::abs(vx) + std::abs(vy) < 1.0)
+        {
+          // Nobody creeps along forever.
+          player.vx = player.vy = 0.0;
+        }
+      }
+
+      // Walls and the edge of the court stop a slide.
+      const double aimedX = player.x + vx * dt;
+      const double aimedY = player.y + vy * dt;
+      double candidateX = aimedX;
       double candidateY = player.y;
       world.clampToBounds(candidateX, candidateY);
       if (phasing || !world.collides(candidateX, candidateY))
       {
         player.x = candidateX;
       }
+      if (player.x != aimedX)
+      {
+        player.vx = 0.0;
+      }
 
       candidateX = player.x;
-      candidateY = player.y + dy * speed * dt;
+      candidateY = aimedY;
       world.clampToBounds(candidateX, candidateY);
       if (phasing || !world.collides(candidateX, candidateY))
       {
@@ -99,6 +120,10 @@ namespace arena
         const auto [x, y] = world.randomSpawn(rng_);
         player.x = x;
         player.y = y;
+      }
+      if (player.y != aimedY)
+      {
+        player.vy = 0.0;
       }
     }
 
@@ -148,12 +173,24 @@ namespace arena
     }
   }
 
+  std::optional<WeeklyEvent> GameServer::currentEvent() const
+  {
+    if (limits_.weeklyEvent != "auto")
+    {
+      return eventFromId(limits_.weeklyEvent);
+    }
+    const auto now = std::chrono::system_clock::now();
+    const EventWindow window = eventWindow(now);
+    return window.active(now) ? std::optional(window.event) : std::nullopt;
+  }
+
   void GameServer::resetRoomObjectsLocked(RoomState &room, std::chrono::steady_clock::time_point now)
   {
+    room.event = currentEvent();
     room.zoneX = controlZoneX_;
     room.zoneY = controlZoneY_;
     room.zoneMovesAt = now + std::chrono::seconds(zoneMoveSeconds_);
-    room.goldenOrbAt = now + std::chrono::seconds(goldenOrbIntervalSeconds_);
+    room.goldenOrbAt = now + std::chrono::seconds(room.event == WeeklyEvent::Gold ? goldRushIntervalSeconds_ : goldenOrbIntervalSeconds_);
     room.botLevelCheckAt = now + std::chrono::seconds(botLevelCheckSeconds_);
     room.frenzy = false;
     room.crownHolder.clear();
@@ -176,16 +213,23 @@ namespace arena
       addEventLocked(roomCode, {.type = "frenzy", .text = "Final stretch: orbs count double"});
     }
 
-    const bool goldenPresent = std::any_of(room.orbs.begin(), room.orbs.end(), [](const Orb &orb)
-                                           { return orb.golden; });
-    if (!goldenPresent && now >= room.goldenOrbAt)
+    const bool goldRush = room.event == WeeklyEvent::Gold;
+    if (now >= room.goldenOrbAt && std::count_if(room.orbs.begin(), room.orbs.end(), [](const Orb &orb)
+                                                 { return orb.golden; }) < (goldRush ? goldRushOrbs_ : 1))
     {
       Orb golden = spawnOrbLocked(room);
       golden.golden = true;
-      golden.value = goldenOrbValue_;
+      golden.value = goldRush ? goldRushValue_ : goldenOrbValue_;
       golden.color = "#ffb300";
       room.orbs.push_back(std::move(golden));
-      addEventLocked(roomCode, {.type = "golden", .text = "A golden orb appeared", .value = goldenOrbValue_});
+      if (goldRush)
+      {
+        room.goldenOrbAt = now + std::chrono::seconds(goldRushIntervalSeconds_);
+      }
+      else
+      {
+        addEventLocked(roomCode, {.type = "golden", .text = "A golden orb appeared", .value = goldenOrbValue_});
+      }
     }
 
     if (room.mode != GameMode::Crown && now >= room.zoneMovesAt)
@@ -514,6 +558,7 @@ namespace arena
       player.mapVote.clear();
       player.controlCarry = player.hazardCarry = player.crownCarry = 0.0;
       player.input = {};
+      player.vx = player.vy = 0.0;
       player.speedBoostUntil = player.doubleUntil = player.slowedUntil = player.comboUntil = now;
       player.dashReadyAt = player.shieldUntil = player.shieldReadyAt = player.magnetUntil = player.magnetReadyAt = now;
       player.roundOrbPickups = player.roundPowerups = player.roundQuests = 0;
@@ -536,7 +581,8 @@ namespace arena
     ++player.orbQuestProgress;
     ++player.roundOrbPickups;
     ++totalOrbPickups_;
-    if (orb.golden)
+    // During a gold rush stars are ordinary: no announcement, no pause.
+    if (orb.golden && room.event != WeeklyEvent::Gold)
     {
       room.goldenOrbAt = now + std::chrono::seconds(goldenOrbIntervalSeconds_);
       addEventLocked(player.roomCode, {.type = "golden_taken", .text = player.name + " took the golden orb +" + std::to_string(points), .actorId = player.id, .actor = player.name, .value = points});

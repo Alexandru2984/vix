@@ -339,7 +339,7 @@ namespace arena
         }
         if (attack || (dist > 380.0 && roll(rng_) < 5))
         {
-          bot.dashReadyAt = now + std::chrono::milliseconds(dashCooldownMs_ + 700);
+          bot.dashReadyAt = now + std::chrono::milliseconds((room.event == WeeklyEvent::Turbo ? turboDashCooldownMs_ : dashCooldownMs_) + 700);
           applyDashLocked(bot, now);
           ++bot.roundAbilitiesUsed;
         }

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <optional>
 #include <string_view>
 
@@ -54,6 +55,50 @@ namespace arena
         return info.mode;
     }
     return std::nullopt;
+  }
+
+  // Special rule for the weekend. They take turns in this order.
+  enum class WeeklyEvent
+  {
+    Ice,
+    Gold,
+    Turbo
+  };
+
+  inline constexpr std::array<std::string_view, 3> weeklyEvents{"ice", "gold", "turbo"};
+
+  [[nodiscard]] constexpr std::string_view eventId(WeeklyEvent event)
+  {
+    return weeklyEvents[static_cast<std::size_t>(event)];
+  }
+
+  [[nodiscard]] constexpr std::optional<WeeklyEvent> eventFromId(std::string_view id)
+  {
+    const auto it = std::find(weeklyEvents.begin(), weeklyEvents.end(), id);
+    return it == weeklyEvents.end() ? std::nullopt : std::optional(static_cast<WeeklyEvent>(it - weeklyEvents.begin()));
+  }
+
+  // The current weekend's event, or the next one while no weekend is on.
+  struct EventWindow
+  {
+    WeeklyEvent event;
+    std::chrono::sys_days startsAt;
+    std::chrono::sys_days endsAt;
+
+    [[nodiscard]] constexpr bool active(std::chrono::system_clock::time_point now) const
+    {
+      return now >= startsAt && now < endsAt;
+    }
+  };
+
+  // Saturday and Sunday, UTC.
+  [[nodiscard]] constexpr EventWindow eventWindow(std::chrono::system_clock::time_point now)
+  {
+    using namespace std::chrono;
+    const sys_days today = floor<days>(now);
+    const sys_days start = weekday(today) == Sunday ? today - days(1) : today + (Saturday - weekday(today));
+    const auto week = static_cast<std::size_t>(start.time_since_epoch().count() / 7);
+    return {static_cast<WeeklyEvent>(week % weeklyEvents.size()), start, start + days(2)};
   }
 
   template <std::size_t N>

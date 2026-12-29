@@ -1,7 +1,7 @@
 import { AttractScene } from "./attract.js";
 import { getVolume, play, setVolume, unlock } from "./audio.js";
 import { $, openDialog, setText, toast } from "./dom.js";
-import { emotes, Hud, modeNames } from "./hud.js";
+import { emotes, eventNames, eventRules, Hud, modeNames } from "./hud.js";
 import { t } from "./i18n.js";
 import { Input } from "./input.js";
 import { Lobby, officialRooms, roomLink } from "./lobby.js";
@@ -172,10 +172,11 @@ function snapshot(message) {
     advanceCoach("score");
   }
   for (const event of changes.events) handleEvent(event);
+  if (secondsBefore === undefined && round.event) hud.announce(t(eventRules[round.event]), "gold", 5000);
   if (changes.roundStarted) {
     hud.hideResults();
     maxCombo = 0;
-    hud.announce(`${t("Round {n}", { n: round.number })} · ${t(match.map.name)}`);
+    hud.announce([t("Round {n}", { n: round.number }), t(match.map.name), round.event && t(eventNames[round.event])].filter(Boolean).join(" · "));
     play("start");
   }
   if (changes.roundEnded) finishRound();

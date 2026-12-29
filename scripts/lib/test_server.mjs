@@ -22,7 +22,7 @@ export async function startServer(overrides = {}) {
     cwd: root,
     env: { ...process.env, APP_HOST: "127.0.0.1", APP_PORT: String(port), PUBLIC_URL: base,
       ALLOWED_ORIGINS: base, ALLOW_MISSING_ORIGIN: "false", DATABASE_URL: "", DATA_DIR: data,
-      BENCHMARK_SOURCE_IPS: "", ...overrides },
+      BENCHMARK_SOURCE_IPS: "", WEEKLY_EVENT: "off", ...overrides },
     stdio: ["ignore", "ignore", "pipe"]
   });
   // An uncaught error skips stop(); the server must not outlive the test.

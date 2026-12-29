@@ -267,6 +267,19 @@ namespace arena
     result["listedRooms"] = std::count_if(result["rooms"].begin(), result["rooms"].end(), [](const nlohmann::json &room)
                                           { return room.value("listed", false); });
     result["hiddenRooms"] = privateRooms;
+    if (limits_.weeklyEvent == "auto")
+    {
+      const auto now = std::chrono::system_clock::now();
+      const EventWindow window = eventWindow(now);
+      result["event"] = {{"id", eventId(window.event)},
+                         {"active", window.active(now)},
+                         {"startsAt", isoTimestampUtc(window.startsAt)},
+                         {"endsAt", isoTimestampUtc(window.endsAt)}};
+    }
+    else if (const auto event = currentEvent())
+    {
+      result["event"] = {{"id", eventId(*event)}, {"active", true}, {"startsAt", nullptr}, {"endsAt", nullptr}};
+    }
     std::sort(result["rooms"].begin(), result["rooms"].end(), [](const nlohmann::json &left, const nlohmann::json &right)
               {
                 if (left.value("listed", false) != right.value("listed", false))

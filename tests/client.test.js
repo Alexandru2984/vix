@@ -47,6 +47,21 @@ test("movement stops at walls, slides along them and respects the court", () => 
   assert.ok(Math.abs(Math.hypot(diagonal.x - 1000, diagonal.y - 600) - 235) < 1e-6);
 });
 
+test("on ice the velocity follows the input slowly and walls stop it", () => {
+  const ice = { speed: 235, radius: 22, phasing: false, grip: 2.4 };
+  const puck = { x: 1000, y: 600 };
+  for (let i = 0; i < 20; i++) movePlayer(puck, { x: 1, y: 0 }, 0.05, map, ice);
+  assert.ok(puck.vx > 200 && puck.vx < 235, `one second gets close to full speed, got ${puck.vx}`);
+  const turning = puck.x;
+  movePlayer(puck, { x: -1, y: 0 }, 0.05, map, ice);
+  assert.ok(puck.x > turning, "a turn starts with a slide");
+  for (const seconds of [1 / 60, 1 / 20]) {
+    const still = movePlayer({ x: 1000, y: 600, vx: 235, vy: 0 }, { x: 0, y: 0 }, seconds, map, ice);
+    assert.ok(Math.abs(still.vx - 235 * Math.exp(-2.4 * seconds)) < 1e-9, "the slide does not depend on the frame rate");
+  }
+  assert.equal(movePlayer({ x: 277, y: 150, vx: 235, vy: 0 }, { x: 1, y: 0 }, 0.05, map, ice).vx, 0);
+});
+
 test("a dash ends in front of a wall and passes it with a shield", () => {
   const right = { x: 1, y: 0 };
   assert.ok(dashPlayer({ x: 240, y: 150 }, right, map, { radius: 22, phasing: false, dashDistance: 160 }).x <= 278);

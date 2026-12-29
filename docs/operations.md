@@ -71,6 +71,11 @@ Migration `003_mode_map.sql` adds the columns `mode` and `map` with defaults to
 release keeps working with the migrated schema, so rolling back the binary does
 not need a database change.
 
+`WEEKLY_EVENT` selects the special rule of a round: `auto` (default) plays one on
+Saturday and Sunday, UTC, and rotates between `ice`, `gold` and `turbo` every
+week; `off` disables it and an event name forces that event. A change takes
+effect after a restart.
+
 ## Caching
 
 Pages link to scripts and styles under `/v/VERSION/`, where `VERSION` is a hash

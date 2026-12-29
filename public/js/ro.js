@@ -1,6 +1,12 @@
 // Romanian strings used by scripts. Page copy lives in scripts/pages.ro.json.
 export default {
   "Rush": "Asalt", "Crown": "Coroana", "Teams": "Echipe",
+  "Ice": "Gheață", "Gold": "Aur", "Turbo": "Turbo",
+  "Weekend: frozen court, you slide": "Weekend: teren înghețat, aluneci",
+  "Weekend: golden stars everywhere": "Weekend: stele de aur peste tot",
+  "Weekend: your dash recharges twice as fast": "Weekend: saltul se încarcă de două ori mai repede",
+  "This weekend: {rule}": "În weekendul acesta: {rule}", "From Saturday: {rule}": "De sâmbătă: {rule}",
+  "a frozen court": "teren înghețat", "golden stars everywhere": "stele de aur peste tot", "a dash that is ready twice as fast": "salt încărcat de două ori mai repede",
   "Team Coral": "Echipa Coral", "Team Sky": "Echipa Azur", "Coral": "Coral", "Sky": "Azur",
   "Center Court": "Terenul central", "The Cage": "Cușca", "Harbor": "Portul", "Rooftop": "Acoperișul",
   "points": "puncte", "of {n}": "din {n}", "you": "tu",

@@ -110,6 +110,8 @@ h1 { font-size: clamp(64px, 12.4vw, 208px); font-weight: 900; font-stretch: 125%
 .play:active { background: #c6e832; }
 .join-error { margin-top: 12px; color: #ffb3ad; font-weight: 650; }
 .side-actions { display: flex; justify-content: space-between; gap: 16px; margin-top: 8px; }
+.event-note { margin-top: 10px; color: #c9c5e2; font-size: 15px; font-weight: 600; }
+.event-note.active { padding: 8px 14px; border-radius: 10px; background: #d5f0ff; color: var(--ink); font-weight: 750; }
 
 .band { position: relative; padding: clamp(48px, 9vh, 104px) clamp(var(--edge), 5vw, 80px); border-top: 8px solid var(--line); }
 .modes-band { display: grid; grid-template-columns: repeat(3, 1fr); padding: 0; background: var(--ink); }

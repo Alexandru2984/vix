@@ -613,6 +613,8 @@ namespace arena
                       {"dashCooldownMs", dashCooldownMs_},
                       {"shieldCooldownMs", shieldCooldownMs_},
                       {"magnetCooldownMs", magnetCooldownMs_},
+                      {"iceGrip", iceGrip_},
+                      {"turboDashCooldownMs", turboDashCooldownMs_},
                   }},
         {"maps", nlohmann::json::array()}};
     for (const World &world : World::maps())
@@ -723,6 +725,7 @@ namespace arena
           player->disconnectedAt = {};
           player->lastSeen = now;
           player->input = {};
+          player->vx = player->vy = 0.0;
           sessionToPlayer_[session] = player->id;
           sessionProtocol_[session] = protocolState;
           session->roomCode = roomCode;
@@ -976,7 +979,8 @@ namespace arena
           send(session, errorMessage("dash cooldown"));
           return;
         }
-        player.dashReadyAt = now + std::chrono::milliseconds(dashCooldownMs_);
+        const bool turbo = roomStateLocked(player.roomCode).event == WeeklyEvent::Turbo;
+        player.dashReadyAt = now + std::chrono::milliseconds(turbo ? turboDashCooldownMs_ : dashCooldownMs_);
         applyDashLocked(player, now);
         ++player.roundAbilitiesUsed;
         outgoing = {{"type", "ability"}, {"protocolVersion", protocolVersion}, {"serverTimeMs", unixTimeMs()}, {"id", player.id}, {"room", player.roomCode}, {"ability", "dash"}, {"timestamp", isoTimestampUtc()}};

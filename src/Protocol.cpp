@@ -59,6 +59,11 @@ namespace arena
     {
       json["style"] = styleInfo(player.botStyle).id;
     }
+    if (player.vx != 0.0 || player.vy != 0.0)
+    {
+      json["vx"] = roundCoordinate(player.vx);
+      json["vy"] = roundCoordinate(player.vy);
+    }
     if (player.team >= 0)
     {
       json["team"] = player.team;

@@ -82,6 +82,9 @@ namespace arena
     double hazardCarry{0.0};
     double x{0.0};
     double y{0.0};
+    // Only used on ice, where a player keeps sliding.
+    double vx{0.0};
+    double vy{0.0};
     PlayerInput input;
     std::weak_ptr<ClientConnection> session;
     std::chrono::steady_clock::time_point lastSeen;

@@ -212,6 +212,10 @@ namespace arena
     {
       round["frenzy"] = true;
     }
+    if (room.event)
+    {
+      round["event"] = eventId(*room.event);
+    }
     if (room.mode == GameMode::Teams)
     {
       round["teams"] = teamScoresLocked(room, roomCode);

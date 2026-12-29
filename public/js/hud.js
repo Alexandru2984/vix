@@ -4,6 +4,13 @@ import { drawMinimap } from "./render.js";
 import { local, readJson } from "./storage.js";
 
 export const modeNames = { rush: "Rush", crown: "Crown", teams: "Teams" };
+export const eventNames = { ice: "Ice", gold: "Gold", turbo: "Turbo" };
+export const eventRules = {
+  ice: "Weekend: frozen court, you slide",
+  gold: "Weekend: golden stars everywhere",
+  turbo: "Weekend: your dash recharges twice as fast"
+};
+export const eventSummaries = { ice: "a frozen court", gold: "golden stars everywhere", turbo: "a dash that is ready twice as fast" };
 export const teamNames = ["Coral", "Sky"];
 export const emotes = [["hi", "Hi!"], ["gg", "GG"], ["nice", "Nice!"], ["oops", "Oops"], ["help", "Help!"], ["catch", "Catch me!"]];
 const awardNames = { collector: "Most balls", thief: "Most steals", crown: "Longest reign", zone: "Zone keeper" };
@@ -68,13 +75,13 @@ export class Hud {
     } else if (document.activeElement === $("chatInput")) $("chatInput").blur();
   }
 
-  announce(text, tone = "") {
+  announce(text, tone = "", ms = 2600) {
     const banner = $("banner");
     clearTimeout(this.bannerTimer);
     setText(banner, text);
     banner.dataset.tone = tone;
     banner.classList.toggle("shown", Boolean(text));
-    if (text) this.bannerTimer = setTimeout(() => banner.classList.remove("shown"), 2600);
+    if (text) this.bannerTimer = setTimeout(() => banner.classList.remove("shown"), ms);
   }
 
   coach(text) {
@@ -118,7 +125,7 @@ export class Hud {
     setText($("clock"), formatTime(round.secondsRemaining));
     $("scoreboard").classList.toggle("urgent", round.phase === "active" && round.secondsRemaining <= 10);
     $("scoreboard").classList.toggle("frenzy", Boolean(round.frenzy));
-    setText($("modeLabel"), t(modeNames[round.mode]));
+    setText($("modeLabel"), round.event ? `${t(modeNames[round.mode])} · ${t(eventNames[round.event])}` : t(modeNames[round.mode]));
     $("scoreboard").classList.toggle("teams", Boolean(round.teams));
     if (round.teams) {
       for (const [index, side] of ["left", "right"].entries()) {
@@ -151,7 +158,7 @@ export class Hud {
     for (const name of abilityNames) {
       const button = $(`${name}Btn`);
       const left = me?.abilities[`${name}CooldownMs`] || 0;
-      const share = Math.min(1, left / match.rules[`${name}CooldownMs`]).toFixed(2);
+      const share = Math.min(1, left / match.cooldown(name)).toFixed(2);
       if (button.dataset.share !== share) {
         button.dataset.share = share;
         button.style.setProperty("--cool", share);

@@ -1181,6 +1181,11 @@ int runServer(bool migrateOnly)
   gameLimits.unjoinedTimeoutSeconds = std::max(5, envInt(fileEnv, "UNJOINED_TIMEOUT_SECONDS", gameLimits.unjoinedTimeoutSeconds));
   gameLimits.roundSeconds = std::clamp(envInt(fileEnv, "ROUND_SECONDS", gameLimits.roundSeconds), 5, 3600);
   gameLimits.intermissionSeconds = std::clamp(envInt(fileEnv, "INTERMISSION_SECONDS", gameLimits.intermissionSeconds), 2, 120);
+  gameLimits.weeklyEvent = envString(fileEnv, "WEEKLY_EVENT", "auto");
+  if (gameLimits.weeklyEvent != "auto" && gameLimits.weeklyEvent != "off" && !arena::eventFromId(gameLimits.weeklyEvent))
+  {
+    throw std::runtime_error("WEEKLY_EVENT must be auto, off, ice, gold or turbo");
+  }
   gameLimits.stalePlayerSeconds = std::max(1, envInt(fileEnv, "STALE_PLAYER_SECONDS", gameLimits.stalePlayerSeconds));
   gameLimits.resumeGraceSeconds = std::max(0, envInt(fileEnv, "RESUME_GRACE_SECONDS", gameLimits.resumeGraceSeconds));
   gameLimits.wsMessageBurst = std::max(1.0, envDouble(fileEnv, "WS_MESSAGE_BURST", gameLimits.wsMessageBurst));
