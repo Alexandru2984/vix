@@ -1,4 +1,4 @@
-import { $, el, setText, toast } from "./dom.js";
+import { $, el, setText } from "./dom.js";
 import { eventSummaries, modeNames } from "./hud.js";
 import { formatNumber, lang, t } from "./i18n.js";
 import { changeCode, dailyResult, formatCode, isReserved, parseCode, playerCode, reserveName } from "./player.js";
@@ -70,11 +70,11 @@ export class Lobby {
     $("codeCopy").addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(formatCode(playerCode()));
-        toast(t("Player code copied"));
+        setText($("codeState"), t("Player code copied"));
       } catch { this.showCode(true); }
     });
     $("codeForm").addEventListener("submit", (event) => { event.preventDefault(); this.useCode(); });
-    $("profileDialog").addEventListener("close", () => this.showCode(false));
+    $("profileDialog").addEventListener("close", () => { this.showCode(false); setText($("codeState"), ""); });
     for (const button of document.querySelectorAll("[data-period]")) button.addEventListener("click", () => this.loadBoard(button.dataset.period));
     for (const id of ["lookBtn", "profileBtn"]) $(id).addEventListener("click", () => document.dispatchEvent(new CustomEvent("vix:open", { detail: "profileDialog" })));
 
@@ -252,12 +252,12 @@ export class Lobby {
     this.renderLook();
   }
 
-  renderName(problem = "") {
+  renderName(message = "") {
     const { name } = this;
     const reserved = Boolean(name) && isReserved(name);
     const state = !name ? t("Enter a name on the first page to reserve it.")
       : reserved ? t("{name} is reserved for you.", { name }) : t("{name} is not reserved. Anybody can play under it.", { name });
-    setText($("nameState"), problem || state);
+    setText($("nameState"), message || state);
     $("reserveBtn").hidden = !name || reserved;
     setText($("reserveBtn"), t("Reserve {name}", { name }));
   }
@@ -268,8 +268,8 @@ export class Lobby {
     try {
       await reserveName(this.name);
       this.remember();
-      this.renderName();
-      toast(t("Name reserved. Save your player code."));
+      this.error("");
+      this.renderName(`${t("{name} is reserved for you.", { name: this.name })} ${t("Save your player code.")}`);
     } catch (error) {
       const problem = nameErrors[error.message] || nameErrors["reservations unavailable"];
       this.renderName(t(problem));
@@ -285,12 +285,13 @@ export class Lobby {
 
   useCode() {
     const code = parseCode($("codeInput").value);
-    if (!code) { toast(t("This is not a player code. It has 20 letters and digits.")); return; }
+    setText($("codeState"), t(code ? "This browser now uses that code." : "This is not a player code. It has 20 letters and digits."));
+    if (!code) return;
     changeCode(code);
+    this.error("");
     $("codeInput").value = "";
     this.showCode(false);
     this.renderName();
-    toast(t("This browser now uses that code."));
   }
 
   // Romanian visitors get the Romanian page once; an explicit choice sticks.

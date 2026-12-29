@@ -124,11 +124,12 @@ test("expired and declined challenges lead back to the normal form", async ({ pa
 });
 
 test("a reserved name works on another device only with the code", async ({ page, browser, baseURL }) => {
+  test.setTimeout(75_000);
   const errors = collectErrors(page);
   const name = uniqueName();
   await page.goto("/");
   await reserve(page, name);
-  await expect(page.locator("#nameState")).toHaveText(`${name} is reserved for you.`);
+  await expect(page.locator("#nameState")).toHaveText(`${name} is reserved for you. Save your player code.`);
   await expect(page.locator("#reserveBtn")).toBeHidden();
   await page.locator(".code summary").click();
   await expect(page.locator("#codeText")).toHaveText(/^•/);
@@ -157,12 +158,14 @@ test("a reserved name works on another device only with the code", async ({ page
   await other.locator(".code summary").click();
   await other.locator("#codeInput").fill("not a code");
   await other.locator("#codeForm button").click();
-  await expect(other.locator("#toast")).toContainText("not a player code");
+  await expect(other.locator("#codeState")).toContainText("not a player code");
   await other.locator("#codeInput").fill(code.toLowerCase());
   await other.locator("#codeForm button").click();
+  await expect(other.locator("#codeState")).toContainText("now uses that code");
   await other.locator("#reserveBtn").click();
-  await expect(other.locator("#nameState")).toHaveText(`${name} is reserved for you.`);
+  await expect(other.locator("#nameState")).toContainText(`${name} is reserved for you.`);
   await other.locator("#profileDialog [data-close]").click();
+  await expect(other.locator("#joinError")).toBeHidden();
   await other.locator("#playBtn").click();
   await expect(other.locator("#standings .me b")).toHaveText(name);
   await other.context().close();

@@ -59,10 +59,11 @@ async function copy(link, done) {
 
 // Both resolve to a message for the player, or null when they closed the sheet.
 export async function shareResult(result, link) {
-  const blob = await new Promise((resolve) => draw(result).toBlob(resolve, "image/png"));
-  const files = blob ? [new File([blob], "vixarena.png", { type: "image/png" })] : [];
-  if (navigator.canShare?.({ files })) {
+  const picture = (parts) => [new File(parts, "vixarena.png", { type: "image/png" })];
+  // Drawing takes a moment, so it happens only where the image can be used.
+  if (navigator.canShare?.({ files: picture([]) })) {
     try {
+      const files = picture([await new Promise((resolve) => draw(result).toBlob(resolve, "image/png"))]);
       await navigator.share({ files, text: t("I scored {n} points. Beat that!", { n: result.score }), url: link });
       return null;
     } catch (error) {

@@ -338,6 +338,7 @@ dialog h3 { margin: 24px 0 10px; font-size: 19px; }
 .code-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin: 8px 0; }
 .code-row code { color: var(--ink); font: 750 17px/1.5 ui-monospace, Menlo, Consolas, monospace; user-select: all; -webkit-user-select: all; }
 .code label { display: block; margin-top: 10px; font-weight: 750; }
+.code .code-state { margin-top: 10px; color: var(--ink); font-weight: 750; }
 .code input { flex: 1 1 240px; min-width: 0; height: 48px; padding: 0 12px; border: 2px solid var(--ink); border-radius: 10px; font-size: 16px; }
 
 .toast { position: fixed; z-index: 5; left: 50%; bottom: calc(150px + env(safe-area-inset-bottom)); transform: translate(-50%, 16px); width: max-content; max-width: calc(100% - 32px); padding: 12px 20px; border-radius: 12px; background: #fff; color: var(--ink); font-weight: 800; text-align: center; opacity: 0; pointer-events: none; transition: opacity 0.18s, transform 0.18s; overflow-wrap: anywhere; }

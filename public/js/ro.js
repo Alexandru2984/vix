@@ -70,7 +70,7 @@ export default {
   "Names cannot be reserved right now. Try again later.": "Numele nu pot fi rezervate acum. Încearcă mai târziu.",
   "Enter a name on the first page to reserve it.": "Scrie un nume pe prima pagină ca să-l poți rezerva.",
   "{name} is reserved for you.": "{name} este rezervat pentru tine.", "{name} is not reserved. Anybody can play under it.": "{name} nu este rezervat. Oricine poate juca sub acest nume.",
-  "Reserve {name}": "Rezervă {name}", "Name reserved. Save your player code.": "Nume rezervat. Salvează-ți codul de jucător.",
+  "Reserve {name}": "Rezervă {name}", "Save your player code.": "Salvează-ți codul de jucător.",
   "Player code copied": "Codul de jucător a fost copiat", "Show": "Arată", "Hide": "Ascunde",
   "This is not a player code. It has 20 letters and digits.": "Acesta nu este un cod de jucător. Codul are 20 de litere și cifre.",
   "This browser now uses that code.": "Browserul acesta folosește acum codul introdus.",

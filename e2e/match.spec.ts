@@ -16,23 +16,25 @@ test("a player joins, moves on the server and sees the court", async ({ page }, 
   expect(colors).toBeGreaterThan(5);
 
   const start = { x: wire.player.x, y: wire.player.y };
-  // Move toward the middle so that no edge is in the way.
+  // Diagonally and toward the middle: a wall in the way only turns this into
+  // a slide along it.
   const right = start.x < 1000;
+  const down = start.y < 600;
   if (isTouch(testInfo.project.name)) {
     const client = await page.context().newCDPSession(page);
     const { width, height } = page.viewportSize()!;
     const point = { x: width * 0.25, y: height * 0.7 };
     await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
-    await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: point.x + (right ? 40 : -40), y: point.y }] });
+    await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: point.x + (right ? 40 : -40), y: point.y + (down ? 40 : -40) }] });
     await expect(page.locator("#stick")).toHaveClass(/held/);
     await expect.poll(() => Math.abs(wire.player.x - start.x) + Math.abs(wire.player.y - start.y)).toBeGreaterThan(40);
     await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await expect(page.locator("#stick")).not.toHaveClass(/held/);
   } else {
-    const key = right ? "KeyD" : "ArrowLeft";
-    await page.keyboard.down(key);
+    const keys = [right ? "KeyD" : "ArrowLeft", down ? "KeyS" : "ArrowUp"];
+    for (const key of keys) await page.keyboard.down(key);
     await expect.poll(() => Math.abs(wire.player.x - start.x) + Math.abs(wire.player.y - start.y)).toBeGreaterThan(40);
-    await page.keyboard.up(key);
+    for (const key of keys) await page.keyboard.up(key);
   }
   await page.waitForTimeout(300);
   const stopped = wire.player.x;
