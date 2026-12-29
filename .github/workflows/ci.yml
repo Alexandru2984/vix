@@ -15,62 +15,180 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CMAKE_GENERATOR: Ninja
+  SERVER_PACKAGES: >-
+    build-essential ca-certificates cmake curl libboost-system-dev libpqxx-dev
+    ninja-build nlohmann-json3-dev pkg-config postgresql ripgrep
+
 jobs:
-  build-test-smoke:
-    name: Build, test, smoke, audit
+  server:
+    name: Server
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-
+    env:
+      BUILD_DIR: build-ci
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            ca-certificates \
-            cmake \
-            curl \
-            libboost-system-dev \
-            libpqxx-dev \
-            ninja-build \
-            nlohmann-json3-dev \
-            pkg-config \
-            postgresql \
-            ripgrep
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+          sudo apt-get install -y --no-install-recommends ${SERVER_PACKAGES}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
-
-      - name: Install Node dependencies
-        run: npm ci
-
-      - name: Install Playwright browser
-        run: npx playwright install --with-deps chromium
-
-      - name: Run CI checks
-        env:
-          BUILD_DIR: build-ci
-          CMAKE_GENERATOR: Ninja
-          BUILD_TYPE: Release
-        run: ./scripts/ci.sh
-
-      - name: Verify PostgreSQL startup recovery
+      - run: npm ci
+      - name: Build, unit tests and HTTP smoke test
+        run: ./scripts/check.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server
+          path: build-ci/vix-arena
+          retention-days: 1
+      - name: Security regression
+        run: node scripts/security_regression.mjs
+      - name: Prepare PostgreSQL
         run: |
           sudo systemctl start postgresql
-          sudo env BUILD_DIR=build-ci ./scripts/test_postgres_recovery.sh
+          sudo -u postgres createuser --superuser "${USER}"
+          createdb vix_test
+      - name: Gameplay regression on files and on PostgreSQL
+        run: |
+          node scripts/gameplay_regression.mjs
+          TEST_DATABASE_URL="host=/var/run/postgresql dbname=vix_test" node scripts/gameplay_regression.mjs
+      - name: PostgreSQL startup recovery
+        run: sudo env BUILD_DIR=build-ci ./scripts/test_postgres_recovery.sh
+      - name: Load check
+        run: SKIP_BUILD=true ./scripts/load_check.sh
+      - name: Benchmark tooling
+        run: ./scripts/benchmark_tooling_check.sh
 
-      - name: Upload browser artifacts
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+  web:
+    name: Client and repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install ripgrep and ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ripgrep shellcheck
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          name: playwright-artifacts
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - name: Unit, translation and page tests
+        run: npm run test:unit
+      - name: Security audit
+        run: ./scripts/security_audit.sh
+      - name: Dependency audit
+        run: npm audit --audit-level=low
+      - name: ShellCheck
+        run: shellcheck --severity=warning scripts/*.sh
+
+  browser:
+    name: Browser (${{ matrix.project }})
+    needs: server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [desktop, mobile-portrait, mobile-landscape]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - name: Install the browser and runtime libraries
+        run: |
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends libboost-system1.83.0 libpq5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server
+          path: build-ci
+      - name: Browser tests
+        run: |
+          chmod +x build-ci/vix-arena
+          BUILD_DIR=build-ci SKIP_BUILD=true ./scripts/e2e.sh --project=${{ matrix.project }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-${{ matrix.project }}
           path: |
             playwright-report/
             test-results/
           if-no-files-found: ignore
+
+  sanitizers:
+    name: Sanitizers (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: memory
+            flags: address,undefined
+          - name: threads
+            flags: thread
+    env:
+      BUILD_DIR: build-sanitizer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${SERVER_PACKAGES}
+          # ThreadSanitizer cannot map its shadow memory with the default entropy.
+          sudo sysctl vm.mmap_rnd_bits=28
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - name: Build
+        run: |
+          cmake -S . -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-O1 -g1" -DVIX_SANITIZE=${{ matrix.flags }}
+          cmake --build "${BUILD_DIR}" --parallel
+      - name: Unit tests
+        run: ctest --test-dir "${BUILD_DIR}" --output-on-failure
+      - name: Live protocol tests
+        run: |
+          node scripts/security_regression.mjs
+          node scripts/gameplay_regression.mjs
+
+  container:
+    name: Container image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and start
+        run: |
+          docker compose up --build --detach
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:18080/health
+          curl --fail --silent --show-error --output /dev/null http://127.0.0.1:18080/ro
+      - name: Show logs
+        if: failure()
+        run: docker compose logs
+
+  # Branch protection requires this name; it passes only when every job did.
+  gate:
+    name: Build, test, smoke, audit
+    if: always()
+    needs: [server, web, browser, sanitizers, container]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "${RESULTS}"
+          for result in ${RESULTS}; do [[ "${result}" == success ]] || exit 1; done

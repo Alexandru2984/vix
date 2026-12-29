@@ -29,6 +29,7 @@ class Client {
   receive(message) {
     if (message.type === "snapshot") this.state = message;
     else if (message.type === "snapshot_delta") {
+      this.state.serverTimeMs = message.serverTimeMs;
       assert.equal(message.baseSnapshotId, this.state.snapshotId, "deltas must chain without gaps");
       for (const [key, removed] of Object.entries(collections)) {
         const items = new Map(this.state[key].map((item) => [item.id, item]));
@@ -109,11 +110,13 @@ async function cosmeticsEmotesAndAnalog() {
   const travel = async (scale) => {
     a.send({ type: "input", ax: dx * scale, ay: dy * scale });
     await delay(150);
-    const from = a.me;
-    const started = Date.now();
+    const from = { ...a.me, t: a.state.serverTimeMs };
     await delay(600);
-    const to = a.me;
-    const speed = Math.hypot(to.x - from.x, to.y - from.y) / ((Date.now() - started) / 1000);
+    const to = { ...a.me, t: a.state.serverTimeMs };
+    assert(to.t > from.t, "snapshots keep arriving");
+    // A speed power-up on the way counts for what it is.
+    const boost = from.boostMs || to.boostMs ? a.welcome.rules.boostMultiplier : 1;
+    const speed = Math.hypot(to.x - from.x, to.y - from.y) / ((to.t - from.t) / 1000) / boost;
     a.send({ type: "input", ax: 0, ay: 0 });
     return speed;
   };

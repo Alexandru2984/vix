@@ -1,12 +1,15 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cmath>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -67,13 +70,16 @@ namespace
   struct CapturedClient
   {
     std::shared_ptr<arena::ClientConnection> connection{std::make_shared<arena::ClientConnection>()};
-    std::vector<nlohmann::json> messages;
-    bool closed{false};
+    // The simulation thread delivers here too; a deque keeps earlier messages in place.
+    mutable std::mutex mutex;
+    std::deque<nlohmann::json> messages;
+    std::atomic<bool> closed{false};
 
     CapturedClient()
     {
       connection->send = [this](const std::string &payload)
       {
+        const std::lock_guard lock(mutex);
         messages.push_back(nlohmann::json::parse(payload));
       };
       connection->close = [this](const std::string &)
@@ -84,12 +90,12 @@ namespace
 
     [[nodiscard]] bool sawType(const std::string &type) const
     {
-      return std::any_of(messages.begin(), messages.end(), [&](const nlohmann::json &message)
-                         { return message.value("type", "") == type; });
+      return firstType(type) != nullptr;
     }
 
     [[nodiscard]] const nlohmann::json *firstType(const std::string &type) const
     {
+      const std::lock_guard lock(mutex);
       const auto it = std::find_if(messages.begin(), messages.end(), [&](const nlohmann::json &message)
                                    { return message.value("type", "") == type; });
       return it == messages.end() ? nullptr : &*it;

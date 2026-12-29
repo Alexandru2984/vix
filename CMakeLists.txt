@@ -10,6 +10,17 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+set(VIX_SANITIZE "" CACHE STRING "Sanitizers for test builds, e.g. address,undefined or thread")
+if(VIX_SANITIZE)
+  add_compile_options(-fsanitize=${VIX_SANITIZE} -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
+  add_link_options(-fsanitize=${VIX_SANITIZE})
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  # Turn memory mistakes in this network-facing process into a clean abort.
+  add_compile_options(-fstack-protector-strong)
+  add_compile_definitions(_GLIBCXX_ASSERTIONS)
+  add_link_options(-Wl,-z,relro,-z,now)
+endif()
+
 # Boost.System is header-only since 1.69; newer distros ship no compiled
 # component, older ones (e.g. Debian bookworm) still do. Accept either.
 find_package(Boost QUIET COMPONENTS system)

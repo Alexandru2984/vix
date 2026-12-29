@@ -27,7 +27,7 @@ export async function startServer(overrides = {}) {
   });
   let errors = "";
   let spawnError;
-  child.stderr.on("data", (chunk) => { errors = (errors + chunk).slice(-2048); });
+  child.stderr.on("data", (chunk) => { errors = (errors + chunk).slice(-16384); });
   child.on("error", (error) => { spawnError = error; });
   const sockets = [];
 
@@ -50,6 +50,8 @@ export async function startServer(overrides = {}) {
         await Promise.race([exited, delay(5000).then(() => child.kill("SIGKILL"))]);
       }
       await rm(data, { recursive: true, force: true });
+      // Crashes and sanitizer reports surface as a failed exit.
+      if (child.exitCode !== 0) throw new Error(`server exited with ${child.exitCode ?? child.signalCode}: ${errors}`);
     }
   };
 
