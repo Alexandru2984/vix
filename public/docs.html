@@ -52,6 +52,11 @@
         <li>Gold: golden stars keep falling, worth 20 each.</li>
         <li>Turbo: your dash is ready every 1.3 seconds.</li>
       </ul>
+      <h2>Daily challenge</h2>
+      <p>Every day, at midnight UTC, there is a new challenge. You play alone against three bots, and the court, the balls, the bots and the starting places are the same for everybody. From there on it is a real match: bots react to what you do.</p>
+      <p>Your first round counts for the board of the day. Leaving early ends it with the points you have. After that you can practise on the same court as often as you like. Challenges do not change the leaderboard.</p>
+      <h2>Beat my score</h2>
+      <p>When a round ends, press “Challenge a friend” and send the link. Your friend plays on the court of that link and sees your score as the one to beat. Links work for 30 days.</p>
       <h2>Controls</h2>
       <ul>
         <li>Move: <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd>, the arrow keys, a gamepad stick, or your left thumb on a touch screen.</li>
@@ -70,8 +75,10 @@
       <p>Up to three bots keep you company until enough people arrive. Each has a style, shown under its name: the collector goes for balls, the thief for the leader’s points, the guardian for the zone and the hunter for the crown.</p>
       <p>There are three levels of difficulty. Every half minute the bots compare themselves with the best player in the room and become harder or easier.</p>
       <h2>Rooms and privacy</h2>
-      <p>A private room exists while somebody is in it. Its code is the invitation: anyone who has it can enter, so it is not a password. Names are not accounts and nobody owns one.</p>
-      <p>Finished rounds are stored under the names people played with. Your level, look, challenges and settings stay in your browser. You can mute a player by tapping their name in the chat.</p>
+      <p>A private room exists while somebody is in it. Its code is the invitation: anyone who has it can enter, so it is not a password.</p>
+      <h2>Your name</h2>
+      <p>You can reserve up to three names in your profile. There is no account: your browser holds a secret player code of twenty letters and digits, and only somebody with that code can play under a reserved name. Enter the code on another device to use your names there. Save it, because nobody can recover it for you.</p>
+      <p>Finished rounds and shared scores are stored under the names people played with. For reserved names and the daily challenge the server also keeps a digest of the player code, never the code itself. Your level, look, goals and settings stay in your browser. You can mute a player by tapping their name in the chat.</p>
       <p>If your connection drops, your place and score are kept for 45 seconds.</p>
 
       <h2 id="developers">For developers</h2>
@@ -82,6 +89,8 @@
         <li><code>GET /api/rooms</code> public rooms with their mode and player counts. Private rooms appear only as a total.</li>
         <li><code>GET /api/leaderboard?period=week</code> best players; <code>period</code> is <code>day</code>, <code>week</code> or <code>all</code>. Add <code>room</code> for one room.</li>
         <li><code>GET /api/matches</code> recent rounds. Codes of private rooms are left out unless you ask for that room.</li>
+        <li><code>GET /api/daily</code> today’s challenge and its board.</li>
+        <li><code>GET /api/challenge?id=…</code> the score behind a shared link.</li>
         <li><code>GET /api/state</code> and <code>GET /api/stats</code> the live state of a room and server counters.</li>
       </ul>
       <h3>WebSocket</h3>

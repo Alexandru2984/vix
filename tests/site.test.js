@@ -25,7 +25,7 @@ test("every string used by the scripts has a Romanian translation, and none is l
     for (const [, text] of call.matchAll(/"((?:[^"\\]|\\.)+)"/g)) used.add(text);
   }
   // Tables whose sentences reach t() through a variable.
-  for (const table of ["serverErrors", "awardNames", "emotes", "modeNames", "teamNames", "eventNames", "eventRules", "eventSummaries", "styleNames", "coachSteps"]) {
+  for (const table of ["serverErrors", "awardNames", "emotes", "modeNames", "teamNames", "eventNames", "eventRules", "eventSummaries", "styleNames", "coachSteps", "nameErrors"]) {
     const block = source.match(new RegExp(`const ${table} = [\\s\\S]*?;\\n`))?.[0];
     assert.ok(block, `${table} moved`);
     for (const [, value, text] of block.matchAll(/: "([^"]+)"|"([A-Z][^"]+)"/g)) used.add(value || text);

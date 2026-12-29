@@ -88,7 +88,7 @@
               <input id="nameInput" maxlength="18" autocomplete="nickname" placeholder="Vizitator" enterkeyhint="go">
             </div>
           </div>
-          <p id="inviteNote" class="invite-note" hidden><span>Intri în camera</span> <b id="inviteCode"></b> <button id="inviteCancel" class="link" type="button">Joacă în public</button></p>
+          <p id="inviteNote" class="invite-note" hidden><span id="inviteText"></span> <b id="inviteCode"></b> <button id="inviteCancel" class="link" type="button">Joacă în public</button></p>
           <fieldset id="modePicker" class="modes">
             <legend>Mod</legend>
             <label class="mode rush"><input type="radio" name="mode" value="rush" checked><b>Asalt</b><span data-online="public"></span></label>
@@ -97,12 +97,29 @@
           </fieldset>
           <button id="playBtn" class="play" type="submit">Joacă</button>
           <p id="joinError" class="join-error" role="alert" hidden></p>
+          <button id="dailyBtn" class="daily" type="button"><b>Provocarea zilei</b> <span id="dailyBrief">Prima ta rundă contează</span></button>
           <div class="side-actions">
             <button id="friendsBtn" class="link" type="button">Joacă cu prietenii</button>
             <button id="watchBtn" class="link" type="button">Privește un meci</button>
           </div>
           <p id="eventNote" class="event-note" hidden></p>
         </form>
+      </section>
+
+      <section id="daily" class="band daily-band" aria-labelledby="dailyTitle">
+        <div>
+          <h2 id="dailyTitle">Provocarea zilei</h2>
+          <p>Același teren, aceiași boți și aceleași locuri de start pentru toată lumea. Prima ta rundă contează în clasamentul de azi. După aceea poți exersa cât vrei.</p>
+          <p class="daily-court"><b id="dailyCourt"></b> <span id="dailyNext"></span></p>
+          <button id="dailyPlay" class="solid" type="button">Joacă provocarea de azi</button>
+        </div>
+        <div>
+          <h3>Clasamentul de azi</h3>
+          <ol id="dailyRows"></ol>
+          <p id="dailyEmpty" hidden></p>
+          <p id="dailyYou" class="daily-you" hidden></p>
+          <p id="dailyYesterday" hidden></p>
+        </div>
       </section>
 
       <section id="modes" class="band modes-band" aria-labelledby="modesTitle">
@@ -150,7 +167,7 @@
           <a href="/stats">Toate statisticile</a>
         </div>
         <div class="today">
-          <h2>Provocările de azi</h2>
+          <h2>Obiectivele de azi</h2>
           <ul id="challengeList"></ul>
           <p id="profileLine"></p>
           <button id="profileBtn" class="solid" type="button">Profilul tău</button>
@@ -162,9 +179,10 @@
         <div>
           <details><summary>Este gratuit? Am nevoie de cont?</summary><p>Este gratuit, fără reclame și fără înregistrare. Alegi un nume și joci.</p></details>
           <details><summary>Cum joc cu prietenii?</summary><p>Apasă „Joacă cu prietenii”. Primești o cameră privată și un link; cine îl deschide intră la tine. Oricine are linkul poate intra, așa că trimite-l doar cui vrei.</p></details>
+          <details><summary>Îmi pot păstra numele?</summary><p>Da. Deschide profilul și rezervă-l. Browserul tău păstrează un cod secret de jucător și doar cine are codul poate juca sub acel nume. Salvează codul ca să folosești numele și pe alt dispozitiv: nu poate fi recuperat.</p></details>
           <details><summary>Merge pe telefon?</summary><p>Da, și în picioare, și pe lat. Îl poți adăuga și pe ecranul principal din meniul browserului.</p></details>
           <details><summary>Există boți?</summary><p>Când o cameră e goală intră până la trei boți, ca să poți începe oricând. Se adaptează la cât de bine joci, pleacă pe măsură ce vin oameni și nu apar în clasament.</p></details>
-          <details><summary>Ce date păstrați despre mine?</summary><p>Rezultatele meciurilor se salvează sub numele ales de tine. Nivelul, aspectul și provocările rămân în acest browser.</p></details>
+          <details><summary>Ce date păstrați despre mine?</summary><p>Rezultatele meciurilor și scorurile pe care le distribui se salvează sub numele ales de tine. Pentru numele rezervate și provocarea zilei păstrăm și o amprentă a codului tău de jucător, niciodată codul. Nivelul, aspectul și obiectivele rămân în acest browser.</p></details>
         </div>
         <footer>
           <a href="/docs">Ghidul jocului (engleză)</a>
@@ -219,7 +237,8 @@
         <h3 id="voteTitle">Votează terenul următor</h3>
         <div id="voteOptions" class="votes"></div>
         <div class="results-actions">
-          <button id="shareBtn" class="solid" type="button">Distribuie rezultatul</button>
+          <button id="replayBtn" class="solid again" type="button" hidden>Joacă din nou</button>
+          <button id="shareBtn" class="solid" type="button">Provoacă un prieten</button>
           <button id="resultsHide" class="link" type="button">Ascunde</button>
         </div>
       </section>
@@ -244,6 +263,19 @@
       <h2 id="profileTitle"></h2>
       <div class="xp" role="img" id="xpBar"><i></i></div>
       <p id="xpText"></p>
+      <h3>Numele tău</h3>
+      <p id="nameState" role="status"></p>
+      <button id="reserveBtn" class="solid" type="button"></button>
+      <details class="code">
+        <summary>Codul de jucător</summary>
+        <p>Cine are acest cod poate juca sub numele rezervate de tine. Ține-l secret și salvează-l undeva: nu poate fi recuperat.</p>
+        <p class="code-row"><code id="codeText">•••••-•••••-•••••-•••••</code><button id="codeShow" class="link" type="button">Arată</button><button id="codeCopy" class="link" type="button">Copiază</button></p>
+        <form id="codeForm" autocomplete="off">
+          <label for="codeInput">Folosește un cod de pe alt dispozitiv</label>
+          <div class="code-row"><input id="codeInput" maxlength="40" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX"><button class="solid" type="submit">Folosește codul</button></div>
+          <p>Înlocuiește codul din acest browser, așa că salvează-l întâi pe cel vechi dacă are un nume rezervat.</p>
+        </form>
+      </details>
       <h3>Culoare</h3>
       <div id="colorPicker" class="swatches" role="radiogroup" aria-label="Culoare"></div>
       <h3>Model</h3>

@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 const file = (path) => new URL(`../${path}`, import.meta.url);
 const dictionary = JSON.parse(readFileSync(file("scripts/pages.ro.json"), "utf8"));
-const unchanged = new Set(["Vix", "Arena", "Magnet", "Chat", "Space", "Shift", "E", "#", "0", "3:00", "–", "VixArena"]);
+const unchanged = new Set(["Vix", "Arena", "Magnet", "Chat", "Space", "Shift", "E", "#", "0", "3:00", "–", "VixArena", "•••••-•••••-•••••-•••••", "XXXXX-XXXXX-XXXXX-XXXXX"]);
 const used = new Set();
 const missing = new Set();
 

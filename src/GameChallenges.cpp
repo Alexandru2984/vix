@@ -315,6 +315,7 @@ namespace arena
         {"secondsRemaining", std::chrono::duration_cast<std::chrono::seconds>(daily.endsAt - now).count()},
         {"mode", modeId(daily.mode)},
         {"map", World::maps()[daily.map].id()},
+        {"mapName", World::maps()[daily.map].name()},
         {"players", scores_.players(daily.day)},
         {"entries", std::move(entries)}};
     const std::string yesterday = utcDay(now - std::chrono::hours(24));
@@ -343,6 +344,10 @@ namespace arena
     json["id"] = record->id;
     json["mode"] = record->mode;
     json["map"] = record->map;
+    if (const std::size_t map = World::indexOf(record->map); map < World::maps().size())
+    {
+      json["mapName"] = World::maps()[map].name();
+    }
     json["createdAt"] = record->createdAt;
     if (isDay(record->seed))
     {

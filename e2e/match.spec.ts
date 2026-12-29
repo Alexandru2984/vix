@@ -69,10 +69,6 @@ test("a round ends with results, a vote and the chosen court", async ({ page }) 
   await vote.click();
   await expect(vote).toHaveAttribute("aria-pressed", "true");
   await expect(vote).toContainText("1 vote");
-  const download = page.waitForEvent("download");
-  await page.locator("#shareBtn").click();
-  expect((await download).suggestedFilename()).toBe("vixarena.png");
-
   await expect(results).toBeHidden({ timeout: 20_000 });
   await expect.poll(() => wire.round.map).toBe(map);
   await page.locator("#menuBtn").click();

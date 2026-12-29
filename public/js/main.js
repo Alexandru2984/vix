@@ -1,12 +1,14 @@
 import { AttractScene } from "./attract.js";
 import { getVolume, play, setVolume, unlock } from "./audio.js";
+import { Daily } from "./daily.js";
 import { $, openDialog, setText, toast } from "./dom.js";
 import { emotes, eventNames, eventRules, Hud, modeNames } from "./hud.js";
-import { t } from "./i18n.js";
+import { formatNumber, ordinal, t } from "./i18n.js";
 import { Input } from "./input.js";
-import { Lobby, officialRooms, roomLink } from "./lobby.js";
+import { challengeLink, Lobby, officialRooms, roomLink } from "./lobby.js";
 import { Match } from "./match.js";
 import { Connection } from "./net.js";
+import { playerCode } from "./player.js";
 import { Progress } from "./progress.js";
 import { Renderer } from "./render.js";
 import { shareLink, shareResult } from "./share.js";
@@ -21,7 +23,11 @@ const serverErrors = {
   "too many rooms from your network": "You already have too many private rooms open. Close one and try again.",
   "too many spectators": "Too many people are watching this room.",
   "joining too fast": "Too many attempts. Wait a few seconds.",
-  "chat rate limit": "You are writing too fast. Wait a second."
+  "chat rate limit": "You are writing too fast. Wait a second.",
+  "name reserved": "This name is reserved. Choose another one, or enter its player code in your profile.",
+  "challenge not found": "This challenge has expired. Try the one of the day.",
+  "nothing to share": "Play a round first, then challenge your friends.",
+  "too many shared results": "You have shared enough results for today."
 };
 
 const progress = new Progress();
@@ -33,6 +39,7 @@ let sent = { x: 0, y: 0, at: 0, seq: 0 };
 let watching = null;
 let maxCombo = 0;
 let lastResult = null;
+let passedTarget = false;
 let coachStep = 0;
 let wakeLock = null;
 
@@ -46,24 +53,29 @@ const hud = new Hud({
 const connection = new Connection({ onMessage: receive, onStatus: showStatus });
 const redirecting = Lobby.redirectToLanguage();
 const lobby = new Lobby({ progress, onPlay: enter });
+const daily = new Daily({
+  onPlay: () => { lobby.remember(); enter({ challenge: "daily" }); },
+  isVisible: () => !match && !document.hidden
+});
 const official = (room) => Object.values(officialRooms).includes(room);
 const resumeKey = (room) => `vix.resume.${room}`;
 
 // ---- Joining and leaving
 
-function enter({ room, mode, spectate = false, invited = false }) {
+// `room` for a match with others, `challenge` for a run on a shared court.
+function enter({ room, mode, spectate = false, invited = false, challenge }) {
   unlock();
   lobby.error("");
   lobby.busy(t("Connecting…"));
-  wanted = { room, mode, spectate, invited };
+  wanted = { room, mode, spectate, invited, challenge };
   connection.start(joinMessage);
 }
 
 function joinMessage() {
-  const { room, mode, spectate } = wanted;
+  const { room, mode, spectate, challenge } = wanted;
   return {
-    type: "join", protocolVersion: 2, supports: ["snapshot_delta"], room, mode, spectate,
-    name: lobby.name, color: lobby.color, skin: lobby.skin, resume: session.getItem(resumeKey(room)) || undefined
+    type: "join", protocolVersion: 2, supports: ["snapshot_delta"], room, mode, spectate, challenge,
+    name: lobby.name, key: playerCode(), color: lobby.color, skin: lobby.skin, resume: session.getItem(resumeKey(room)) || undefined
   };
 }
 
@@ -84,7 +96,7 @@ function start(welcome) {
   wanted.mode = welcome.mode;
   wanted.room = welcome.room;
   wanted.spectate = match.spectator;
-  session.setItem(activeKey, JSON.stringify({ room: wanted.room, mode: wanted.mode, spectate: wanted.spectate }));
+  session.setItem(activeKey, JSON.stringify({ room: wanted.room, mode: wanted.mode, spectate: wanted.spectate, challenge: wanted.challenge }));
   sent = { x: 0, y: 0, at: 0, seq: 0 };
   hud.connection("");
   $("spectatorBar").hidden = !match.spectator;
@@ -96,19 +108,25 @@ function start(welcome) {
   renderer.reset();
   watching = null;
   maxCombo = 0;
+  passedTarget = false;
   lastResult = null;
   lobby.active = false;
   $("lobby").hidden = true;
   $("hud").hidden = false;
   document.body.classList.replace("in-lobby", "in-match");
   scrollTo(0, 0);
-  history.replaceState(null, "", official(wanted.room) ? location.pathname : roomLink(wanted.room));
+  const { challenge } = wanted;
+  history.replaceState(null, "", challenge && challenge !== "daily" ? challengeLink(challenge)
+    : challenge || official(wanted.room) ? location.pathname : roomLink(wanted.room));
   coachStep = match.spectator || local.getItem("vix.coached") ? coachSteps.length : 0;
   if (wanted.invited) shareLink(roomLink(wanted.room)).then(toast);
   navigator.wakeLock?.request("screen").then((lock) => { wakeLock = lock; }, () => {});
 }
 
 function leave() {
+  const played = Boolean(match);
+  const { round } = match?.state || {};
+  if (round?.run?.official && round.phase === "active" && match.me?.score) daily.finished({ day: round.run.day, score: match.me.score });
   if (wanted) session.removeItem(resumeKey(wanted.room));
   session.removeItem(activeKey);
   connection.stop();
@@ -122,13 +140,15 @@ function leave() {
   $("lobby").hidden = false;
   document.body.classList.remove("spectating", "chatting");
   document.body.classList.replace("in-match", "in-lobby");
-  history.replaceState(null, "", location.pathname);
-  lobby.setInvite(null);
+  // After a refused join the invitation stays, so that it can be tried again.
+  if (played) lobby.setInvite(null);
   lobby.busy("");
   lobby.active = true;
   lobby.renderProfile();
   lobby.refreshRooms();
   lobby.loadBoard(lobby.period);
+  // The server ends the round first.
+  if (round?.run?.day) setTimeout(() => daily.load(), 400);
   renderer.reset();
 }
 
@@ -148,7 +168,12 @@ function receive(message) {
     case "ability": showAbility(message); break;
     case "error":
       if (!match) fail(serverErrors[message.message] || message.message);
-      else if (message.message === "chat rate limit") toast(t(serverErrors[message.message]));
+      else if (serverErrors[message.message]) toast(t(serverErrors[message.message]));
+      break;
+    case "shared":
+      if (!lastResult) break;
+      lastResult.link = challengeLink(message.id);
+      share();
       break;
     default: break;
   }
@@ -173,10 +198,11 @@ function snapshot(message) {
   }
   for (const event of changes.events) handleEvent(event);
   if (secondsBefore === undefined && round.event) hud.announce(t(eventRules[round.event]), "gold", 5000);
+  if (round.run) followRun(round.run, secondsBefore === undefined || changes.roundStarted);
   if (changes.roundStarted) {
     hud.hideResults();
     maxCombo = 0;
-    hud.announce([t("Round {n}", { n: round.number }), t(match.map.name), round.event && t(eventNames[round.event])].filter(Boolean).join(" · "));
+    if (!round.run) hud.announce([t("Round {n}", { n: round.number }), t(match.map.name), round.event && t(eventNames[round.event])].filter(Boolean).join(" · "));
     play("start");
   }
   if (changes.roundEnded) finishRound();
@@ -186,6 +212,21 @@ function snapshot(message) {
   }
   if (round.phase === "active" && round.secondsRemaining !== secondsBefore && round.secondsRemaining <= 5 && round.secondsRemaining > 0) play("tick");
   hud.update(match);
+}
+
+function followRun({ day, official: counts, target }, started) {
+  const own = target?.name === match.me?.name;
+  if (started) {
+    passedTarget = false;
+    if (day && !counts) daily.finished({ day });
+    const rule = !day ? "" : t(counts ? "This round counts" : "Practice round");
+    const goal = target ? t("To beat: {name}, {n}", { name: target.name, n: formatNumber(target.score) }) : "";
+    hud.announce([rule, goal].filter(Boolean).join(". "), "gold", 5000);
+  }
+  if (!target || passedTarget || !(match.me?.score > target.score)) return;
+  passedTarget = true;
+  hud.announce(own ? t("You passed your own score!") : t("You passed {name}!", { name: target.name }), "gold");
+  play("golden");
 }
 
 const isMe = (event) => match.id && event.actorId === match.id;
@@ -241,17 +282,21 @@ function finishRound() {
   if (!results) return;
   const mine = results.standings.find((row) => row.id === match.id);
   let summary = null;
+  const { run } = results;
   if (mine) {
     summary = progress.finishRound(`${round.id}:${match.id}`, { ...mine, won: mine.winner, mode: round.mode, combo: maxCombo });
     lastResult = {
-      id: round.id, name: mine.name, score: mine.score, rank: results.standings.indexOf(mine) + 1, total: results.standings.length,
-      won: mine.winner, color: mine.color, skin: mine.skin, mode: t(modeNames[round.mode]), map: round.map
+      id: round.id, name: mine.name, score: mine.score,
+      place: run?.rank ? t("{rank} of {total} today", { rank: ordinal(run.rank), total: formatNumber(run.players) })
+        : `${ordinal(results.standings.indexOf(mine) + 1)} ${t("of {n}", { n: results.standings.length })}`,
+      link: run?.id && challengeLink(run.id), won: mine.winner, color: mine.color, skin: mine.skin, mode: t(modeNames[round.mode]), map: round.map
     };
   } else lastResult = { id: round.id };
+  if (run?.official && run.id && mine) daily.finished({ day: run.day, id: run.id, score: mine.score });
   hud.showResults(match, summary);
   play(mine?.winner ? "win" : "end");
   if (!summary) return;
-  for (const challenge of summary.completed) toast(t("Challenge done: {text}", { text: t(challenge.text, { n: challenge.goal }) }));
+  for (const challenge of summary.completed) toast(t("Goal done: {text}", { text: t(challenge.text, { n: challenge.goal }) }));
   for (const item of summary.earned) toast(t("Achievement: {title}", { title: t(item.title) }));
   if (summary.levelUp) toast(t(summary.unlockedSkins.length ? "Level {n}! New pattern unlocked" : "Level {n}", { n: summary.levelUp }));
   lobby.renderProfile();
@@ -374,7 +419,10 @@ function adaptQuality(elapsed) {
 // ---- Menus
 
 function openMenu() {
-  setText($("menuRoom"), t(official(wanted.room) ? "Public match: {mode}" : "Private room {code}", { mode: t(modeNames[wanted.mode]), code: wanted.room }));
+  const { run } = match?.state?.round || {};
+  $("inviteBtn").hidden = Boolean(run);
+  if (run) setText($("menuRoom"), run.official ? t("Daily challenge. Leaving ends your attempt with the points you have.") : t("A run on a shared court. It does not change any leaderboard."));
+  else setText($("menuRoom"), t(official(wanted.room) ? "Public match: {mode}" : "Private room {code}", { mode: t(modeNames[wanted.mode]), code: wanted.room }));
   $("volumeInput").value = getVolume();
   $("effectsInput").checked = renderer.effects;
   openDialog("menuDialog");
@@ -395,7 +443,12 @@ $("spectatorNext").addEventListener("click", () => {
   if (players.length) watching = players[(players.findIndex((player) => player.id === watching) + 1) % players.length].id;
 });
 $("inviteBtn").addEventListener("click", async () => { $("menuDialog").close(); toast(await shareLink(roomLink(wanted.room))); });
-$("shareBtn").addEventListener("click", async () => { if (lastResult?.score !== undefined) toast(await shareResult(lastResult, roomLink("public"))); });
+const share = async () => toast(await shareResult(lastResult, lastResult.link));
+$("shareBtn").addEventListener("click", () => {
+  if (lastResult?.link) share();
+  else connection.send({ type: "share" });
+});
+$("replayBtn").addEventListener("click", () => connection.send({ type: "replay" }));
 $("volumeInput").addEventListener("input", (event) => changeVolume(Number(event.target.value)));
 $("effectsInput").addEventListener("change", (event) => {
   renderer.effects = event.target.checked;
@@ -420,7 +473,7 @@ requestAnimationFrame(frame);
 
 // A reload in the middle of a match goes straight back to it.
 const previous = readJson(session, activeKey);
-if (!redirecting && previous && typeof previous.room === "string" && performance.getEntriesByType("navigation")[0]?.type === "reload") enter(previous);
+if (!redirecting && typeof previous?.room === "string" && performance.getEntriesByType("navigation")[0]?.type === "reload") enter(previous);
 else session.removeItem(activeKey);
 
 // Registered late: its downloads must not compete with the first page load.

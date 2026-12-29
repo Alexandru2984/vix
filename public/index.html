@@ -88,7 +88,7 @@
               <input id="nameInput" maxlength="18" autocomplete="nickname" placeholder="Guest" enterkeyhint="go">
             </div>
           </div>
-          <p id="inviteNote" class="invite-note" hidden><span>You are joining room</span> <b id="inviteCode"></b> <button id="inviteCancel" class="link" type="button">Play in public instead</button></p>
+          <p id="inviteNote" class="invite-note" hidden><span id="inviteText"></span> <b id="inviteCode"></b> <button id="inviteCancel" class="link" type="button">Play in public instead</button></p>
           <fieldset id="modePicker" class="modes">
             <legend>Mode</legend>
             <label class="mode rush"><input type="radio" name="mode" value="rush" checked><b>Rush</b><span data-online="public"></span></label>
@@ -97,12 +97,29 @@
           </fieldset>
           <button id="playBtn" class="play" type="submit">Play</button>
           <p id="joinError" class="join-error" role="alert" hidden></p>
+          <button id="dailyBtn" class="daily" type="button"><b>Daily challenge</b> <span id="dailyBrief">Your first round counts</span></button>
           <div class="side-actions">
             <button id="friendsBtn" class="link" type="button">Play with friends</button>
             <button id="watchBtn" class="link" type="button">Watch a match</button>
           </div>
           <p id="eventNote" class="event-note" hidden></p>
         </form>
+      </section>
+
+      <section id="daily" class="band daily-band" aria-labelledby="dailyTitle">
+        <div>
+          <h2 id="dailyTitle">Daily challenge</h2>
+          <p>The same court, the same bots and the same starting places for everybody. Your first round counts for today’s board. After that you can practise as much as you like.</p>
+          <p class="daily-court"><b id="dailyCourt"></b> <span id="dailyNext"></span></p>
+          <button id="dailyPlay" class="solid" type="button">Play today’s challenge</button>
+        </div>
+        <div>
+          <h3>Today’s board</h3>
+          <ol id="dailyRows"></ol>
+          <p id="dailyEmpty" hidden></p>
+          <p id="dailyYou" class="daily-you" hidden></p>
+          <p id="dailyYesterday" hidden></p>
+        </div>
       </section>
 
       <section id="modes" class="band modes-band" aria-labelledby="modesTitle">
@@ -150,7 +167,7 @@
           <a href="/stats">All statistics</a>
         </div>
         <div class="today">
-          <h2>Today’s challenges</h2>
+          <h2>Today’s goals</h2>
           <ul id="challengeList"></ul>
           <p id="profileLine"></p>
           <button id="profileBtn" class="solid" type="button">Your profile</button>
@@ -162,9 +179,10 @@
         <div>
           <details><summary>Is it free? Do I need an account?</summary><p>It is free, there are no ads, and you never sign up. Pick a name and play.</p></details>
           <details><summary>How do I play with friends?</summary><p>Press “Play with friends”. You get a private room and a link; whoever opens the link joins you. Anyone with the link can enter, so share it only with people you want there.</p></details>
+          <details><summary>Can I keep my name?</summary><p>Yes. Open your profile and reserve it. Your browser holds a secret player code, and only somebody with that code can play under the name. Save the code to use the name on another device: it cannot be recovered.</p></details>
           <details><summary>Does it work on a phone?</summary><p>Yes, in portrait and in landscape. You can also add it to your home screen from the browser menu.</p></details>
           <details><summary>Are there bots?</summary><p>Up to three bots join when a room is quiet, so you can always start. They adapt to how well you play, leave as people arrive and never count in the leaderboard.</p></details>
-          <details><summary>What do you store about me?</summary><p>Match results are saved under the name you choose. Your level, look and challenges stay in this browser.</p></details>
+          <details><summary>What do you store about me?</summary><p>Match results and scores that you share are saved under the name you choose. For reserved names and the daily challenge we also keep a fingerprint of your player code, never the code itself. Your level, look and goals stay in this browser.</p></details>
         </div>
         <footer>
           <a href="/docs">Game guide</a>
@@ -219,7 +237,8 @@
         <h3 id="voteTitle">Vote for the next court</h3>
         <div id="voteOptions" class="votes"></div>
         <div class="results-actions">
-          <button id="shareBtn" class="solid" type="button">Share result</button>
+          <button id="replayBtn" class="solid again" type="button" hidden>Play again</button>
+          <button id="shareBtn" class="solid" type="button">Challenge a friend</button>
           <button id="resultsHide" class="link" type="button">Hide</button>
         </div>
       </section>
@@ -244,6 +263,19 @@
       <h2 id="profileTitle"></h2>
       <div class="xp" role="img" id="xpBar"><i></i></div>
       <p id="xpText"></p>
+      <h3>Your name</h3>
+      <p id="nameState" role="status"></p>
+      <button id="reserveBtn" class="solid" type="button"></button>
+      <details class="code">
+        <summary>Player code</summary>
+        <p>Whoever has this code can play under your reserved names. Keep it secret and save it somewhere: it cannot be recovered.</p>
+        <p class="code-row"><code id="codeText">•••••-•••••-•••••-•••••</code><button id="codeShow" class="link" type="button">Show</button><button id="codeCopy" class="link" type="button">Copy</button></p>
+        <form id="codeForm" autocomplete="off">
+          <label for="codeInput">Use a code from another device</label>
+          <div class="code-row"><input id="codeInput" maxlength="40" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX"><button class="solid" type="submit">Use code</button></div>
+          <p>It replaces the code in this browser, so save that one first if it holds a name.</p>
+        </form>
+      </details>
       <h3>Colour</h3>
       <div id="colorPicker" class="swatches" role="radiogroup" aria-label="Colour"></div>
       <h3>Pattern</h3>
