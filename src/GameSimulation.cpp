@@ -620,7 +620,7 @@ namespace arena
     }
     else
     {
-      player.speedBoostUntil = now + std::chrono::milliseconds(static_cast<int>(powerup.durationSeconds * 1000.0));
+      player.speedBoostUntil = now + std::chrono::milliseconds(speedBoostMs_);
     }
     addEventLocked(player.roomCode, {.type = "powerup", .text = player.name + " grabbed " + powerup.kind, .actorId = player.id, .actor = player.name, .target = powerup.kind});
   }
@@ -903,8 +903,14 @@ namespace arena
 
   GameServer::Powerup GameServer::spawnPowerupLocked(RoomState &room)
   {
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kinds{{
-        {"speed", "#ffd93b"}, {"double", "#ff6ec7"}, {"frost", "#8fe9ff"}}};
+    struct Kind
+    {
+      std::string_view id;
+      std::string_view color;
+      double seconds;
+    };
+    static constexpr std::array<Kind, 3> kinds{{
+        {"speed", "#ffd93b", speedBoostMs_ / 1000.0}, {"double", "#ff6ec7", doublePointsMs_ / 1000.0}, {"frost", "#8fe9ff", frostMs_ / 1000.0}}};
     const World &world = worldFor(room);
     std::uniform_real_distribution<double> xdist(60.0, world.width() - 60.0);
     std::uniform_real_distribution<double> ydist(60.0, world.height() - 60.0);
@@ -912,9 +918,10 @@ namespace arena
 
     Powerup powerup;
     powerup.id = "u-" + std::to_string(room.nextPowerupNumber++);
-    const auto &[kind, color] = kinds[kindDist(rng_)];
-    powerup.kind = kind;
-    powerup.color = color;
+    const Kind &kind = kinds[kindDist(rng_)];
+    powerup.kind = kind.id;
+    powerup.color = kind.color;
+    powerup.durationSeconds = kind.seconds;
 
     for (int attempt = 0; attempt < 120; ++attempt)
     {

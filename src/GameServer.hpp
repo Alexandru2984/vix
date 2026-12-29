@@ -95,7 +95,7 @@ namespace arena
       std::string kind{"speed"};
       double x{0.0};
       double y{0.0};
-      double durationSeconds{6.0};
+      double durationSeconds{0.0};
       std::string color{"#c9a7ff"};
     };
 
@@ -112,13 +112,13 @@ namespace arena
     struct GameEvent
     {
       std::uint64_t id{0};
-      std::string type;
-      std::string text;
-      std::string timestamp;
+      std::string type{};
+      std::string text{};
+      std::string timestamp{};
       // Structured form of `text`, so that clients can localise the feed.
-      std::string actorId;
-      std::string actor;
-      std::string target;
+      std::string actorId{};
+      std::string actor{};
+      std::string target{};
       int value{0};
     };
 
@@ -448,6 +448,7 @@ namespace arena
     static constexpr int zoneMoveSeconds_{45};
     static constexpr int comboWindowMs_{2500};
     static constexpr int comboMaxBonus_{5};
+    static constexpr int speedBoostMs_{6000};
     static constexpr int doublePointsMs_{8000};
     static constexpr int frostMs_{3000};
     static constexpr double frostRadius_{340.0};
