@@ -19,7 +19,7 @@ env:
   CMAKE_GENERATOR: Ninja
   SERVER_PACKAGES: >-
     build-essential ca-certificates cmake curl libboost-system-dev libpqxx-dev
-    ninja-build nlohmann-json3-dev pkg-config postgresql ripgrep
+    libssl-dev ninja-build nlohmann-json3-dev pkg-config postgresql ripgrep
 
 jobs:
   server:
