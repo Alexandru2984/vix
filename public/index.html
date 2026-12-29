@@ -3,244 +3,257 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="description" content="Play a free real-time multiplayer arena in your browser. Collect orbs, master dash, shield and magnet, invite friends and chase your personal best.">
+    <title>VixArena: free 3-minute multiplayer game in your browser</title>
+    <meta name="description" content="Play a free multiplayer arena game in your browser. Collect balls, dash into rivals, steal the crown or win as a team. No account, no download, phone or desktop.">
     <link rel="canonical" href="https://vix.micutu.com/">
+    <link rel="alternate" hreflang="en" href="https://vix.micutu.com/">
+    <link rel="alternate" hreflang="ro" href="https://vix.micutu.com/ro">
+    <link rel="alternate" hreflang="x-default" href="https://vix.micutu.com/">
     <meta name="robots" content="index,follow,max-image-preview:large">
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="VixArena">
-    <meta property="og:title" content="VixArena — Free Multiplayer Arena">
-    <meta property="og:description" content="Play a free real-time multiplayer arena in your browser. Collect orbs, master dash, shield and magnet, invite friends and chase your personal best.">
+    <meta property="og:locale" content="en_US">
+    <meta property="og:title" content="VixArena: free 3-minute multiplayer game">
+    <meta property="og:description" content="Collect balls, dash into rivals, steal the crown. Free in the browser, no account needed.">
     <meta property="og:url" content="https://vix.micutu.com/">
     <meta property="og:image" content="https://vix.micutu.com/social-card.png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
-    <meta property="og:image:alt" content="VixArena. Collect, dash, outplay. A free multiplayer arena for desktop and mobile.">
+    <meta property="og:image:alt" content="Colourful pucks chasing tennis balls on a painted street court">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="VixArena — Free Multiplayer Arena">
-    <meta name="twitter:description" content="Play a free real-time multiplayer arena in your browser. Collect orbs, master dash, shield and magnet, invite friends and chase your personal best.">
-    <meta name="twitter:image" content="https://vix.micutu.com/social-card.png">
-    <meta name="theme-color" content="#090b10">
-    <title>VixArena</title>
+    <meta name="theme-color" content="#2b3ff2">
     <link rel="manifest" href="/manifest.json">
     <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
-    <link rel="apple-touch-icon" href="/icons/maskable.svg">
-    <link rel="stylesheet" href="/styles.css?v=journey-20261129b">
+    <link rel="apple-touch-icon" href="/icons/icon-180.png">
+    <link rel="preload" href="/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/styles.css">
+    <link rel="modulepreload" href="/js/main.js">
+    <link rel="modulepreload" href="/js/render.js">
+    <link rel="modulepreload" href="/js/match.js">
+    <link rel="modulepreload" href="/js/world.js">
+    <link rel="modulepreload" href="/js/theme.js">
+    <link rel="modulepreload" href="/js/hud.js">
+    <link rel="modulepreload" href="/js/lobby.js">
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "VideoGame",
+        "name": "VixArena",
+        "url": "https://vix.micutu.com/",
+        "image": "https://vix.micutu.com/social-card.png",
+        "description": "Free real-time multiplayer arena game with three-minute rounds, three modes and four courts.",
+        "inLanguage": ["en", "ro"],
+        "applicationCategory": "Game",
+        "operatingSystem": "Any",
+        "gamePlatform": "Web browser",
+        "genre": ["Action", "Arcade"],
+        "playMode": "MultiPlayer",
+        "isAccessibleForFree": true,
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" }
+      }
+    </script>
+    <script type="module" src="/js/main.js"></script>
   </head>
   <body class="in-lobby">
-    <main class="shell">
-      <section class="topbar">
-        <div>
-          <h1>VixArena</h1>
-          <p>Collect. Dash. Outplay.</p>
+    <svg class="sprite" aria-hidden="true">
+      <symbol id="i-dash" viewBox="0 0 32 32"><path d="M17 4 5 18h9l-3 10L27 13h-9z"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 32 32"><path d="M16 3 5 7v9c0 7 5 11 11 13 6-2 11-6 11-13V7z"/></symbol>
+      <symbol id="i-magnet" viewBox="0 0 32 32"><path d="M5 4h8v12a3 3 0 0 0 6 0V4h8v12a11 11 0 0 1-22 0zm0 0v5h8V4zm14 0v5h8V4z"/></symbol>
+      <symbol id="i-chat" viewBox="0 0 32 32"><path d="M4 5h24v17H15l-7 6v-6H4z"/></symbol>
+      <symbol id="i-smile" viewBox="0 0 32 32"><path fill-rule="evenodd" d="M16 3a13 13 0 1 0 0 26 13 13 0 0 0 0-26zm-5 8a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm10 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM8.5 18h15a7.5 7.5 0 0 1-15 0z"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 32 32"><path d="M4 7h24v4H4zm0 7h24v4H4zm0 7h24v4H4z"/></symbol>
+    </svg>
+
+    <canvas id="arena" aria-hidden="true"></canvas>
+
+    <main id="lobby">
+      <section class="hero">
+        <header class="bar">
+          <nav aria-label="Main">
+            <a href="#modes">Modes</a>
+            <a href="#leaderboard">Leaderboard</a>
+            <a href="#faq">Questions</a>
+            <a id="languageLink" href="/ro" hreflang="ro" lang="ro">Română</a>
+          </nav>
+        </header>
+        <div class="title">
+          <h1>Vix<wbr>Arena</h1>
+          <p>Three-minute matches in your browser. Collect the balls, dash into rivals to steal their points, and be first when the clock stops.</p>
         </div>
-        <div class="metrics">
-          <span id="status" class="pill">offline</span>
-          <span><strong id="players">0</strong> players</span>
-          <span><strong id="score">0</strong> score</span>
-          <span><strong id="quest">0/3</strong> quest</span>
-          <span><strong id="roundTime">3:00</strong> round</span>
-          <span><strong id="boost">--</strong> boost</span>
-          <span><strong id="ping">--</strong> ms</span>
-          <span><strong id="fps">--</strong> fps</span>
-          <span><strong id="snapshotRate">--</strong>/s</span>
-          <button id="effectsBtn" class="metric-button" type="button" aria-pressed="false">FX on</button>
-          <a id="statsLink" class="top-link" href="/stats">Stats</a>
+        <form id="playPanel" class="play-panel" autocomplete="off">
+          <div class="player-row">
+            <button id="lookBtn" class="look" type="button" aria-label="Change your look"><canvas id="lookPreview" width="144" height="156"></canvas></button>
+            <div class="field">
+              <label for="nameInput">Your name</label>
+              <input id="nameInput" maxlength="18" autocomplete="nickname" placeholder="Guest" enterkeyhint="go">
+            </div>
+          </div>
+          <p id="inviteNote" class="invite-note" hidden><span>You are joining room</span> <b id="inviteCode"></b> <button id="inviteCancel" class="link" type="button">Play in public instead</button></p>
+          <fieldset id="modePicker" class="modes">
+            <legend>Mode</legend>
+            <label class="mode rush"><input type="radio" name="mode" value="rush" checked><b>Rush</b><span data-online="public"></span></label>
+            <label class="mode crown"><input type="radio" name="mode" value="crown"><b>Crown</b><span data-online="public-crown"></span></label>
+            <label class="mode teams"><input type="radio" name="mode" value="teams"><b>Teams</b><span data-online="public-teams"></span></label>
+          </fieldset>
+          <button id="playBtn" class="play" type="submit">Play</button>
+          <p id="joinError" class="join-error" role="alert" hidden></p>
+          <div class="side-actions">
+            <button id="friendsBtn" class="link" type="button">Play with friends</button>
+            <button id="watchBtn" class="link" type="button">Watch a match</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="modes" class="band modes-band" aria-labelledby="modesTitle">
+        <h2 id="modesTitle">Three ways to win</h2>
+        <article class="rush">
+          <h3>Rush</h3>
+          <p>Everyone for themselves. Balls are worth 5 or 15, every third one adds 20, and quick pickups build a combo.</p>
+          <p>The white zone pays 2 points a second to whoever holds it alone. It moves every 45 seconds.</p>
+        </article>
+        <article class="crown">
+          <h3>Crown</h3>
+          <p>One crown on the court. Wear it for 3 points a second while everyone else hunts you.</p>
+          <p>Dash into the holder to take it. The crown slows you down a little, so plan your escape.</p>
+        </article>
+        <article class="teams">
+          <h3>Teams</h3>
+          <p>Coral against Sky. Every point counts for your side, and teammates can share the zone.</p>
+          <p>Sides are balanced automatically, and bots fill the empty places.</p>
+        </article>
+      </section>
+
+      <section class="band moves-band" aria-labelledby="movesTitle">
+        <h2 id="movesTitle">Your moves</h2>
+        <ul class="moves">
+          <li><svg aria-hidden="true"><use href="#i-dash"></use></svg><h3>Dash</h3><p>A burst forward. Hit a rival on the way and you steal a tenth of their points.</p><kbd>Space</kbd></li>
+          <li><svg aria-hidden="true"><use href="#i-shield"></use></svg><h3>Shield</h3><p>For three seconds nobody can steal from you, hazards do nothing and you pass through walls.</p><kbd>Shift</kbd></li>
+          <li><svg aria-hidden="true"><use href="#i-magnet"></use></svg><h3>Magnet</h3><p>Pulls every ball around you. Best used where they lie close together.</p><kbd>E</kbd></li>
+        </ul>
+        <p class="moves-note">Move with WASD, the arrow keys or a gamepad. On a phone, put your thumb anywhere on the left side.</p>
+      </section>
+
+      <section id="leaderboard" class="band board-band" aria-labelledby="boardTitle">
+        <div class="board">
+          <h2 id="boardTitle">Leaderboard</h2>
+          <div class="tabs" role="group" aria-label="Period">
+            <button type="button" data-period="day" aria-pressed="false">Today</button>
+            <button type="button" data-period="week" aria-pressed="true">This week</button>
+            <button type="button" data-period="all" aria-pressed="false">All time</button>
+          </div>
+          <table>
+            <thead><tr><th scope="col">#</th><th scope="col">Player</th><th scope="col">Wins</th><th scope="col">Rounds</th><th scope="col">Best</th></tr></thead>
+            <tbody id="boardRows"></tbody>
+          </table>
+          <p id="boardEmpty" hidden></p>
+          <a href="/stats">All statistics</a>
+        </div>
+        <div class="today">
+          <h2>Today’s challenges</h2>
+          <ul id="challengeList"></ul>
+          <p id="profileLine"></p>
+          <button id="profileBtn" class="solid" type="button">Your profile</button>
         </div>
       </section>
 
-      <section class="arena-wrap">
-        <canvas id="arena" width="1280" height="720" aria-label="Live multiplayer arena. Use WASD or arrow keys to move; Space to dash, Shift for shield, E for magnet."></canvas>
-        <div id="roundBanner" class="round-banner hidden"></div>
-        <section id="roundSummary" class="round-summary hidden" aria-labelledby="roundSummaryTitle" aria-live="polite">
-          <div class="round-summary-head">
-            <div>
-              <span>Round complete</span>
-              <h2 id="roundSummaryTitle">No winner yet</h2>
-            </div>
-            <button id="roundSummaryClose" class="small-button" type="button">Close</button>
-          </div>
-          <ol id="roundSummaryList" class="round-summary-list"></ol>
-          <p id="roundSummaryNext">Next round soon</p>
-        </section>
-        <div id="objectiveHud" class="objective-hud">
-          <span>Objective</span>
-          <strong id="objectiveLabel">Join arena</strong>
-          <em id="objectiveDistance">Ready</em>
+      <section id="faq" class="band faq-band" aria-labelledby="faqTitle">
+        <h2 id="faqTitle">Questions</h2>
+        <div>
+          <details><summary>Is it free? Do I need an account?</summary><p>It is free, there are no ads, and you never sign up. Pick a name and play.</p></details>
+          <details><summary>How do I play with friends?</summary><p>Press “Play with friends”. You get a private room and a link; whoever opens the link joins you. Anyone with the link can enter, so share it only with people you want there.</p></details>
+          <details><summary>Does it work on a phone?</summary><p>Yes, in portrait and in landscape. You can also add it to your home screen from the browser menu.</p></details>
+          <details><summary>Are there bots?</summary><p>Up to three bots join when a room is quiet, so you can always start. They leave as people arrive, never count in the leaderboard and are marked in the standings.</p></details>
+          <details><summary>What do you store about me?</summary><p>Match results are saved under the name you choose. Your level, look and challenges stay in this browser.</p></details>
         </div>
-
-        <section class="ability-bar" aria-label="Abilities">
-          <button id="dashBtn" class="ability-button" type="button">
-            <span>Space</span>
-            <strong>Dash</strong>
-            <em id="dashState">Ready</em>
-          </button>
-          <button id="shieldBtn" class="ability-button" type="button">
-            <span>Shift</span>
-            <strong>Shield</strong>
-            <em id="shieldState">Ready</em>
-          </button>
-          <button id="magnetBtn" class="ability-button" type="button">
-            <span>E</span>
-            <strong>Magnet</strong>
-            <em id="magnetState">Ready</em>
-          </button>
-          <button id="soundBtn" class="ability-button icon-button" type="button" aria-label="Toggle sound">Sound</button>
-        </section>
-
-        <section class="quick-pings" aria-label="Quick pings">
-          <button class="ping-button" type="button" data-ping="Control zone!">Zone</button>
-          <button class="ping-button" type="button" data-ping="Orbs here!">Orbs</button>
-          <button class="ping-button" type="button" data-ping="Need help!">Help</button>
-          <button id="settingsBtn" class="ping-button" type="button" aria-expanded="false">Settings</button>
-        </section>
-
-        <div id="spectatorBar" class="spectator-bar hidden" role="status">
-          <span id="spectatorTargetLabel">Following leader</span>
-          <button id="spectatorNextBtn" type="button">Next player</button>
-          <button id="spectatorLeaderBtn" type="button">Leader</button>
-          <button id="spectatorJoinBtn" type="button">Join match</button>
-        </div>
-
-        <section id="joinPanel" class="join-panel" aria-labelledby="joinTitle">
-          <div class="lobby-main">
-          <p class="eyebrow">THE ARENA IS YOURS</p>
-          <h2 id="joinTitle">Join arena</h2>
-          <p class="lobby-intro">Three minutes. A world of rivals. Make every orb count.</p>
-          <label for="nameInput">Display name</label>
-          <div class="join-row">
-            <input id="nameInput" maxlength="18" autocomplete="nickname" placeholder="Guest">
-            <button id="joinBtn">Join</button>
-          </div>
-          <label for="roomInput">Room code</label>
-          <div class="join-row">
-            <input id="roomInput" maxlength="24" autocomplete="off" placeholder="public">
-            <button id="copyRoomBtn" type="button">Link</button>
-          </div>
-          <p id="joinError" class="join-error hidden" role="alert"></p>
-          <button id="watchBtn" class="watch-button" type="button">Watch this room</button>
-          <button id="guideBtn" class="secondary-button" type="button">How to play</button>
-          <section class="room-browser" aria-labelledby="roomBrowserTitle">
-            <div class="room-browser-head">
-              <h3 id="roomBrowserTitle">Rooms</h3>
-              <div>
-                <button id="newRoomBtn" class="small-button" type="button">New</button>
-                <button id="refreshRoomsBtn" class="small-button" type="button">Refresh</button>
-              </div>
-            </div>
-            <div id="roomList" class="room-list" aria-live="polite">
-              <button class="room-card selected" type="button" data-room-code="public">
-                <span>Public</span>
-                <strong>0 online</strong>
-              </button>
-            </div>
-          </section>
-          <section class="lobby-leaderboard" aria-labelledby="lobbyLeaderboardTitle">
-            <div class="lobby-leaderboard-head">
-              <h3 id="lobbyLeaderboardTitle">Top players</h3>
-              <span id="lobbyLeaderboardMeta">public</span>
-            </div>
-            <ol id="lobbyLeaderboard" class="lobby-leaderboard-list" aria-live="polite">
-              <li>No completed rounds yet</li>
-            </ol>
-          </section>
-          <p class="room-privacy">Room links are invitations. Anyone with the code can join.</p>
-          </div>
-          <div class="lobby-aside">
-            <span class="eyebrow">YOUR NEXT CHALLENGE</span>
-            <h3 class="challenge-title">Chase your personal best.</h3>
-            <p class="lobby-intro">Play solo against bots or bring your friends. No account needed.</p>
-            <div class="personal-stats" aria-label="Progress on this device">
-              <div><strong data-progress="best">0</strong><span>Best score</span></div>
-              <div><strong data-progress="rounds">0</strong><span>Rounds finished</span></div>
-              <div><strong data-progress="wins">0</strong><span>Wins</span></div>
-            </div>
-            <button id="lobbyProgressBtn" class="secondary-button" type="button">Your achievements</button>
-            <p class="local-note">Personal progress stays in this browser. Server rankings are separate.</p>
-            <details class="controls-details">
-              <summary>Quick controls</summary>
-              <div class="instructions">
-                <span><kbd>WASD</kbd> / arrow keys to move</span>
-                <span><kbd>Space</kbd> Dash · <kbd>Shift</kbd> Shield · <kbd>E</kbd> Magnet</span>
-                <span>Touch joystick and ability buttons on mobile</span>
-                <span><kbd>Enter</kbd> Chat · <kbd>Esc</kbd> Close chat</span>
-              </div>
-            </details>
-            <a class="top-link" href="/docs">Game guide and rules</a>
-          </div>
-        </section>
-
-        <section class="leaderboard-panel">
-          <div class="panel-title">Leaderboard</div>
-          <ol id="leaderboard" class="leaderboard"></ol>
-        </section>
-
-        <section class="events-panel">
-          <div class="panel-title">Arena feed</div>
-          <div id="eventFeed" class="event-feed"></div>
-        </section>
-
-        <section class="chat-panel">
-          <div id="chatLog" class="chat-log"></div>
-          <input id="chatInput" maxlength="220" placeholder="Message" aria-label="Chat message">
-        </section>
-
-        <section id="settingsPanel" class="settings-panel hidden" aria-labelledby="settingsTitle">
-          <div class="settings-head">
-            <h2 id="settingsTitle">Arena settings</h2>
-            <button id="settingsCloseBtn" class="small-button" type="button">Close</button>
-          </div>
-          <div class="settings-grid">
-            <button id="settingsSoundBtn" type="button">Sound off</button>
-            <button id="settingsEffectsBtn" type="button">FX on</button>
-            <button id="settingsCopyRoomBtn" type="button">Copy room link</button>
-            <button id="settingsProgressBtn" type="button">Achievements</button>
-            <button id="settingsGuideBtn" type="button">How to play</button>
-            <button id="fullscreenBtn" type="button">Fullscreen</button>
-            <button id="leaveBtn" type="button">Leave match</button>
-            <a id="settingsStatsLink" href="/stats">Open stats</a>
-          </div>
-          <p id="settingsRoomLabel">Room public</p>
-        </section>
-
-        <nav class="mobile-actions" aria-label="Touch controls">
-          <button id="mobileInfoBtn" class="mobile-action" type="button" aria-label="Open arena settings">i</button>
-          <button id="mobileChatBtn" class="mobile-action" type="button" aria-label="Open chat">
-            <span id="mobileChatBadge" class="mobile-badge hidden">0</span>
-            ✦
-          </button>
-        </nav>
-
-        <div id="touchStick" class="touch-stick" role="application" aria-label="Movement joystick">
-          <div id="touchKnob" class="touch-knob"></div>
-        </div>
+        <footer>
+          <a href="/docs">Game guide</a>
+          <a href="/stats">Statistics</a>
+          <a href="https://github.com/Alexandru2984/vix" rel="noopener">Source code</a>
+          <button id="installBtn" class="link" type="button" hidden>Install the game</button>
+        </footer>
       </section>
     </main>
-    <dialog id="guideDialog" class="arena-dialog" aria-labelledby="guideTitle">
-      <div class="dialog-heading"><h2 id="guideTitle">Make your first round count</h2><button type="button" data-close-dialog>Close</button></div>
-      <p>Score as many points as you can in a three-minute round. The highest score wins.</p>
-      <div class="guide-grid">
-        <article><h3>Collect and explore</h3><p>Move with WASD, arrow keys or the touch joystick. Pick up glowing orbs. Every three orbs complete a quest for bonus points.</p></article>
-        <article><h3>Make your move</h3><p>Dash with Space to steal points from rivals. Shield with Shift to protect yourself. Use E for magnet and pull nearby orbs toward you.</p></article>
-        <article><h3>Control the zone</h3><p>The green circle earns points while you hold it. Red circles drain your score. Violet powerups give you a speed boost.</p></article>
-        <article><h3>Bring your crew</h3><p>Share a room link to play together. Watch a match before joining. Tap a sender in chat to mute them on this device.</p></article>
+
+    <div id="hud" hidden>
+      <section id="scoreboard" class="scoreboard" aria-label="Scoreboard">
+        <div class="side"><b id="leftValue">0</b><span id="leftLabel"></span></div>
+        <div class="clock"><b id="clock">3:00</b><span id="modeLabel"></span></div>
+        <div class="side"><b id="rightValue">–</b><span id="rightLabel"></span></div>
+      </section>
+      <p id="banner" class="banner" role="status" aria-live="polite"></p>
+      <p id="coach" class="coach" hidden></p>
+      <ol id="standings" class="standings" aria-label="Standings"></ol>
+      <canvas id="minimap" class="minimap" width="280" height="168" aria-hidden="true"></canvas>
+      <div class="tools">
+        <button id="menuBtn" type="button" aria-label="Menu"><svg aria-hidden="true"><use href="#i-menu"></use></svg></button>
+        <button id="chatBtn" type="button" aria-label="Chat" aria-expanded="false"><svg aria-hidden="true"><use href="#i-chat"></use></svg><i id="chatBadge" hidden></i></button>
+        <button id="emoteBtn" type="button" aria-label="Emotes" aria-expanded="false"><svg aria-hidden="true"><use href="#i-smile"></use></svg></button>
       </div>
-      <p class="local-note">On mobile, use the on-screen ability buttons. Your movement stops when the tab loses focus.</p>
-      <button class="dialog-primary" type="button" data-close-dialog>Got it, let’s play</button>
-    </dialog>
-    <dialog id="progressDialog" class="arena-dialog" aria-labelledby="progressTitle">
-      <div class="dialog-heading"><h2 id="progressTitle">Your arena journey</h2><button type="button" data-close-dialog>Close</button></div>
-      <p>Personal milestones saved on this device. These are not verified server rankings.</p>
-      <div class="personal-stats">
-        <div><strong data-progress="best">0</strong><span>Best score</span></div>
-        <div><strong data-progress="points">0</strong><span>Points gained</span></div>
-        <div><strong data-progress="rounds">0</strong><span>Rounds finished</span></div>
-        <div><strong data-progress="wins">0</strong><span>Wins</span></div>
+      <div id="emotes" class="emotes" hidden></div>
+      <ul id="feed" class="feed" aria-label="Match events"></ul>
+      <section id="chat" class="chat" aria-label="Chat">
+        <ul id="chatLog" tabindex="0" aria-label="Messages"></ul>
+        <form id="chatForm" autocomplete="off">
+          <input id="chatInput" maxlength="220" placeholder="Say something" aria-label="Message" enterkeyhint="send">
+          <button type="submit">Send</button>
+        </form>
+      </section>
+      <div id="stick" class="stick" aria-hidden="true"><div id="knob"></div></div>
+      <div id="abilities" class="abilities" role="group" aria-label="Abilities">
+        <button id="dashBtn" data-ability="dash" type="button"><svg aria-hidden="true"><use href="#i-dash"></use></svg><span>Dash</span><kbd>Space</kbd></button>
+        <button id="shieldBtn" data-ability="shield" type="button"><svg aria-hidden="true"><use href="#i-shield"></use></svg><span>Shield</span><kbd>Shift</kbd></button>
+        <button id="magnetBtn" data-ability="magnet" type="button"><svg aria-hidden="true"><use href="#i-magnet"></use></svg><span>Magnet</span><kbd>E</kbd></button>
       </div>
-      <ul id="achievementList" class="achievement-list"></ul>
+      <div id="spectatorBar" class="spectator" hidden>
+        <span id="spectatorLabel" role="status"></span>
+        <button id="spectatorNext" type="button">Next player</button>
+        <button id="spectatorJoin" type="button">Join the match</button>
+        <button id="spectatorLeave" type="button">Leave</button>
+      </div>
+      <section id="results" class="results" aria-labelledby="resultsTitle" hidden>
+        <h2 id="resultsTitle"></h2>
+        <p id="resultsYou"></p>
+        <ol id="resultsRows"></ol>
+        <ul id="resultsAwards"></ul>
+        <h3 id="voteTitle">Vote for the next court</h3>
+        <div id="voteOptions" class="votes"></div>
+        <div class="results-actions">
+          <button id="shareBtn" class="solid" type="button">Share result</button>
+          <button id="resultsHide" class="link" type="button">Hide</button>
+        </div>
+      </section>
+      <p id="connection" class="connection" role="alert" hidden></p>
+    </div>
+
+    <dialog id="menuDialog" aria-labelledby="menuTitle">
+      <h2 id="menuTitle">Menu</h2>
+      <p id="menuRoom"></p>
+      <div class="menu-grid">
+        <button id="inviteBtn" class="solid" type="button">Invite friends</button>
+        <button id="leaveBtn" class="solid leave" type="button">Leave match</button>
+        <label class="volume">Sound <input id="volumeInput" type="range" min="0" max="1" step="0.05"></label>
+        <label class="switch"><input id="effectsInput" type="checkbox"> Visual effects</label>
+        <button id="fullscreenBtn" class="link" type="button">Fullscreen</button>
+        <button class="link" type="button" data-open="profileDialog">Your profile</button>
+      </div>
+      <button class="close" type="button" data-close>Close</button>
     </dialog>
-    <div id="experienceToast" class="experience-toast hidden" role="status" aria-live="polite"></div>
-    <script src="/preferences.js?v=journey-20261129b"></script>
-    <script src="/experience.js?v=journey-20261129b"></script>
-    <script src="/app.js?v=journey-20261129b"></script>
+
+    <dialog id="profileDialog" aria-labelledby="profileTitle">
+      <h2 id="profileTitle"></h2>
+      <div class="xp" role="img" id="xpBar"><i></i></div>
+      <p id="xpText"></p>
+      <h3>Colour</h3>
+      <div id="colorPicker" class="swatches" role="radiogroup" aria-label="Colour"></div>
+      <h3>Pattern</h3>
+      <div id="skinPicker" class="skins" role="radiogroup" aria-label="Pattern"></div>
+      <h3>Achievements</h3>
+      <ul id="achievementList" class="achievements"></ul>
+      <p class="note">Your profile is stored in this browser.</p>
+      <button class="close" type="button" data-close>Close</button>
+    </dialog>
+
+    <p id="toast" class="toast" role="status" aria-live="polite"></p>
+    <noscript><p class="noscript">VixArena needs JavaScript to run.</p></noscript>
   </body>
 </html>

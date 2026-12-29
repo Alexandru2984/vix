@@ -56,6 +56,13 @@ namespace arena
     {
       return disconnectedAt != std::chrono::steady_clock::time_point{};
     }
+
+    // Someone who only left the tab open is not part of the round's record.
+    [[nodiscard]] bool playedRound() const
+    {
+      return score > 0 || roundOrbPickups > 0 || roundAbilitiesUsed > 0;
+    }
+
     int score{0};
     int orbQuestProgress{0};
     int roundOrbPickups{0};

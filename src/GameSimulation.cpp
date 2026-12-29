@@ -420,9 +420,9 @@ namespace arena
               { return a->score != b->score ? a->score > b->score : a->name < b->name; });
 
     nlohmann::json rows = nlohmann::json::array();
-    for (std::size_t i = 0; i < std::min<std::size_t>(standings.size(), 8); ++i)
+    for (const Player *standing : standings)
     {
-      const Player &player = *standings[i];
+      const Player &player = *standing;
       nlohmann::json row = {
           {"id", player.id},
           {"name", player.name},
@@ -432,6 +432,8 @@ namespace arena
           {"score", player.score},
           {"orbs", player.roundOrbPickups},
           {"steals", player.roundSteals},
+          {"zone", player.roundControlZonePoints},
+          {"crown", player.roundCrownPoints},
           {"winner", isWinner(room, player)}};
       if (player.team >= 0)
       {

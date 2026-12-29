@@ -3,95 +3,50 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="description" content="Live VixArena runtime counters, PostgreSQL leaderboard, and match history.">
+    <title>VixArena statistics</title>
     <meta name="robots" content="noindex,follow">
     <link rel="canonical" href="https://vix.micutu.com/stats">
-    <meta name="theme-color" content="#090b10">
-    <title>VixArena Stats</title>
-    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#2b3ff2">
     <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/styles.css?v=journey-20261129b">
+    <link rel="apple-touch-icon" href="/icons/icon-180.png">
+    <link rel="stylesheet" href="/styles.css">
+    <script type="module" src="/js/stats.js"></script>
   </head>
-  <body class="stats-page">
-    <main class="stats-shell">
-      <header class="stats-header">
-        <div>
-          <h1>VixArena Stats</h1>
-          <p>Live runtime counters, persistent leaderboard, and recent match history.</p>
+  <body class="page">
+    <header>
+      <nav aria-label="Main"><a href="/">Play</a><a href="/docs">Guide</a><a href="/stats">Statistics</a></nav>
+      <h1>Statistics</h1>
+      <p>Live numbers from the server, the leaderboard and the latest rounds.</p>
+    </header>
+    <main>
+      <section aria-labelledby="liveTitle">
+        <h2 id="liveTitle">Right now</h2>
+        <dl id="figures" class="figures"></dl>
+      </section>
+      <section aria-labelledby="boardTitle">
+        <h2 id="boardTitle">Best players</h2>
+        <div class="tabs" role="group" aria-label="Period">
+          <button type="button" data-period="day" aria-pressed="false">Today</button>
+          <button type="button" data-period="week" aria-pressed="false">This week</button>
+          <button type="button" data-period="all" aria-pressed="true">All time</button>
         </div>
-        <nav class="stats-nav" aria-label="Stats navigation">
-          <a href="/">Arena</a>
-          <a href="/docs">Docs</a>
-        </nav>
-      </header>
-
-      <section class="stats-filters" aria-label="Room filter">
-        <label for="roomFilter">Room</label>
-        <input id="roomFilter" maxlength="24" autocomplete="off" placeholder="all rooms">
-        <button id="applyRoomFilter" type="button">Apply</button>
-        <button id="clearRoomFilter" type="button">All</button>
+        <div class="scroll-x" tabindex="0" role="region" aria-labelledby="boardTitle">
+          <table>
+            <thead><tr><th scope="col">#</th><th scope="col">Player</th><th scope="col">Wins</th><th scope="col">Rounds</th><th scope="col">Average</th><th scope="col">Best</th></tr></thead>
+            <tbody id="boardRows"></tbody>
+          </table>
+        </div>
       </section>
-
-      <section class="stats-grid" aria-label="Runtime counters">
-        <article class="stat-tile">
-          <span>Online</span>
-          <strong id="statPlayers">0</strong>
-          <em id="statHumans">0 humans</em>
-        </article>
-        <article class="stat-tile">
-          <span>Rounds</span>
-          <strong id="statRounds">0</strong>
-          <em id="statRoundNumber">round 1 active</em>
-        </article>
-        <article class="stat-tile">
-          <span>Messages</span>
-          <strong id="statMessages">0</strong>
-          <em id="statRejected">0 rejected</em>
-        </article>
-        <article class="stat-tile">
-          <span>Tick p95</span>
-          <strong id="statTick">0us</strong>
-          <em id="statUptime">0s uptime</em>
-        </article>
-        <article class="stat-tile">
-          <span>Storage</span>
-          <strong id="statStorage">JSON</strong>
-          <em id="statStorageDetail">fallback</em>
-        </article>
+      <section aria-labelledby="matchesTitle">
+        <h2 id="matchesTitle">Recent rounds</h2>
+        <div class="scroll-x" tabindex="0" role="region" aria-labelledby="matchesTitle">
+          <table>
+            <thead><tr><th scope="col">Mode</th><th scope="col">Winner</th><th scope="col">Score</th><th scope="col">Players</th><th scope="col">Finished</th></tr></thead>
+            <tbody id="matchRows"></tbody>
+          </table>
+        </div>
       </section>
-
-      <section class="stats-content">
-        <section class="stats-section" aria-labelledby="leaderboardTitle">
-          <div class="stats-section-head">
-            <h2 id="leaderboardTitle">Leaderboard</h2>
-            <span id="leaderboardUpdated">Waiting for data</span>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Rank</th>
-                  <th>Player</th>
-                  <th>Wins</th>
-                  <th>Rounds</th>
-                  <th>Best</th>
-                  <th>Avg</th>
-                </tr>
-              </thead>
-              <tbody id="leaderboardRows"></tbody>
-            </table>
-          </div>
-        </section>
-
-        <section class="stats-section" aria-labelledby="matchesTitle">
-          <div class="stats-section-head">
-            <h2 id="matchesTitle">Recent Matches</h2>
-            <span id="matchesUpdated">Waiting for data</span>
-          </div>
-          <div id="matchRows" class="match-list"></div>
-        </section>
-      </section>
+      <p id="statsError" role="alert" hidden>The statistics are not available right now. This page tries again on its own.</p>
     </main>
-    <script src="/stats.js?v=roomstats3-20260706"></script>
   </body>
 </html>

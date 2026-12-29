@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="ro">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>VixArena: joc multiplayer gratuit, runde de 3 minute, direct în browser</title>
+    <meta name="description" content="Joacă gratuit un joc multiplayer în browser. Adună mingi, lovește adversarii, fură coroana sau câștigă în echipă. Fără cont și fără instalare, pe telefon sau pe calculator.">
+    <link rel="canonical" href="https://vix.micutu.com/ro">
+    <link rel="alternate" hreflang="en" href="https://vix.micutu.com/">
+    <link rel="alternate" hreflang="ro" href="https://vix.micutu.com/ro">
+    <link rel="alternate" hreflang="x-default" href="https://vix.micutu.com/">
+    <meta name="robots" content="index,follow,max-image-preview:large">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="VixArena">
+    <meta property="og:locale" content="ro_RO">
+    <meta property="og:title" content="VixArena: joc multiplayer gratuit, runde de 3 minute">
+    <meta property="og:description" content="Adună mingi, lovește adversarii, fură coroana. Gratuit în browser, fără cont.">
+    <meta property="og:url" content="https://vix.micutu.com/ro">
+    <meta property="og:image" content="https://vix.micutu.com/social-card.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Pucuri colorate alergând după mingi de tenis pe un teren de cartier pictat">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="theme-color" content="#2b3ff2">
+    <link rel="manifest" href="/manifest.json">
+    <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/icons/icon-180.png">
+    <link rel="preload" href="/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/styles.css">
+    <link rel="modulepreload" href="/js/main.js">
+    <link rel="modulepreload" href="/js/render.js">
+    <link rel="modulepreload" href="/js/match.js">
+    <link rel="modulepreload" href="/js/world.js">
+    <link rel="modulepreload" href="/js/theme.js">
+    <link rel="modulepreload" href="/js/hud.js">
+    <link rel="modulepreload" href="/js/lobby.js">
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "VideoGame",
+        "name": "VixArena",
+        "url": "https://vix.micutu.com/ro",
+        "image": "https://vix.micutu.com/social-card.png",
+        "description": "Joc multiplayer gratuit în timp real, cu runde de trei minute, trei moduri și patru terenuri.",
+        "inLanguage": ["en", "ro"],
+        "applicationCategory": "Game",
+        "operatingSystem": "Any",
+        "gamePlatform": "Web browser",
+        "genre": ["Action", "Arcade"],
+        "playMode": "MultiPlayer",
+        "isAccessibleForFree": true,
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" }
+      }
+    </script>
+    <script type="module" src="/js/main.js"></script>
+  </head>
+  <body class="in-lobby">
+    <svg class="sprite" aria-hidden="true">
+      <symbol id="i-dash" viewBox="0 0 32 32"><path d="M17 4 5 18h9l-3 10L27 13h-9z"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 32 32"><path d="M16 3 5 7v9c0 7 5 11 11 13 6-2 11-6 11-13V7z"/></symbol>
+      <symbol id="i-magnet" viewBox="0 0 32 32"><path d="M5 4h8v12a3 3 0 0 0 6 0V4h8v12a11 11 0 0 1-22 0zm0 0v5h8V4zm14 0v5h8V4z"/></symbol>
+      <symbol id="i-chat" viewBox="0 0 32 32"><path d="M4 5h24v17H15l-7 6v-6H4z"/></symbol>
+      <symbol id="i-smile" viewBox="0 0 32 32"><path fill-rule="evenodd" d="M16 3a13 13 0 1 0 0 26 13 13 0 0 0 0-26zm-5 8a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm10 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM8.5 18h15a7.5 7.5 0 0 1-15 0z"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 32 32"><path d="M4 7h24v4H4zm0 7h24v4H4zm0 7h24v4H4z"/></symbol>
+    </svg>
+
+    <canvas id="arena" aria-hidden="true"></canvas>
+
+    <main id="lobby">
+      <section class="hero">
+        <header class="bar">
+          <nav aria-label="Principal">
+            <a href="#modes">Moduri</a>
+            <a href="#leaderboard">Clasament</a>
+            <a href="#faq">Întrebări</a>
+            <a id="languageLink" href="/" hreflang="en" lang="en">English</a>
+          </nav>
+        </header>
+        <div class="title">
+          <h1>Vix<wbr>Arena</h1>
+          <p>Meciuri de trei minute, direct în browser. Adună mingile, lovește adversarii ca să le furi punctele și fii primul când se oprește ceasul.</p>
+        </div>
+        <form id="playPanel" class="play-panel" autocomplete="off">
+          <div class="player-row">
+            <button id="lookBtn" class="look" type="button" aria-label="Schimbă-ți aspectul"><canvas id="lookPreview" width="144" height="156"></canvas></button>
+            <div class="field">
+              <label for="nameInput">Numele tău</label>
+              <input id="nameInput" maxlength="18" autocomplete="nickname" placeholder="Vizitator" enterkeyhint="go">
+            </div>
+          </div>
+          <p id="inviteNote" class="invite-note" hidden><span>Intri în camera</span> <b id="inviteCode"></b> <button id="inviteCancel" class="link" type="button">Joacă în public</button></p>
+          <fieldset id="modePicker" class="modes">
+            <legend>Mod</legend>
+            <label class="mode rush"><input type="radio" name="mode" value="rush" checked><b>Asalt</b><span data-online="public"></span></label>
+            <label class="mode crown"><input type="radio" name="mode" value="crown"><b>Coroana</b><span data-online="public-crown"></span></label>
+            <label class="mode teams"><input type="radio" name="mode" value="teams"><b>Echipe</b><span data-online="public-teams"></span></label>
+          </fieldset>
+          <button id="playBtn" class="play" type="submit">Joacă</button>
+          <p id="joinError" class="join-error" role="alert" hidden></p>
+          <div class="side-actions">
+            <button id="friendsBtn" class="link" type="button">Joacă cu prietenii</button>
+            <button id="watchBtn" class="link" type="button">Privește un meci</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="modes" class="band modes-band" aria-labelledby="modesTitle">
+        <h2 id="modesTitle">Trei feluri de a câștiga</h2>
+        <article class="rush">
+          <h3>Asalt</h3>
+          <p>Fiecare pentru el. Mingile valorează 5 sau 15 puncte, fiecare a treia aduce încă 20, iar cele luate repede fac combo.</p>
+          <p>Zona albă dă 2 puncte pe secundă celui care o ține singur. Se mută la fiecare 45 de secunde.</p>
+        </article>
+        <article class="crown">
+          <h3>Coroana</h3>
+          <p>O singură coroană pe teren. Cât o porți primești 3 puncte pe secundă, iar toți ceilalți te vânează.</p>
+          <p>Lovește-l pe cel care o are ca să i-o iei. Coroana te încetinește puțin, așa că gândește-ți fuga.</p>
+        </article>
+        <article class="teams">
+          <h3>Echipe</h3>
+          <p>Coral contra Azur. Fiecare punct contează pentru echipă, iar coechipierii pot ține zona împreună.</p>
+          <p>Echipele se echilibrează singure, iar boții ocupă locurile libere.</p>
+        </article>
+      </section>
+
+      <section class="band moves-band" aria-labelledby="movesTitle">
+        <h2 id="movesTitle">Mișcările tale</h2>
+        <ul class="moves">
+          <li><svg aria-hidden="true"><use href="#i-dash"></use></svg><h3>Salt</h3><p>O țâșnire înainte. Dacă lovești un adversar, îi furi o zecime din puncte.</p><kbd>Space</kbd></li>
+          <li><svg aria-hidden="true"><use href="#i-shield"></use></svg><h3>Scut</h3><p>Timp de trei secunde nimeni nu te poate fura, capcanele nu te ating și treci prin ziduri.</p><kbd>Shift</kbd></li>
+          <li><svg aria-hidden="true"><use href="#i-magnet"></use></svg><h3>Magnet</h3><p>Atrage toate mingile din jur. Folosește-l unde sunt multe la un loc.</p><kbd>E</kbd></li>
+        </ul>
+        <p class="moves-note">Te miști cu WASD, cu săgețile sau cu un gamepad. Pe telefon, pune degetul oriunde în partea stângă.</p>
+      </section>
+
+      <section id="leaderboard" class="band board-band" aria-labelledby="boardTitle">
+        <div class="board">
+          <h2 id="boardTitle">Clasament</h2>
+          <div class="tabs" role="group" aria-label="Perioada">
+            <button type="button" data-period="day" aria-pressed="false">Azi</button>
+            <button type="button" data-period="week" aria-pressed="true">Săptămâna asta</button>
+            <button type="button" data-period="all" aria-pressed="false">Dintotdeauna</button>
+          </div>
+          <table>
+            <thead><tr><th scope="col">#</th><th scope="col">Jucător</th><th scope="col">Victorii</th><th scope="col">Runde</th><th scope="col">Record</th></tr></thead>
+            <tbody id="boardRows"></tbody>
+          </table>
+          <p id="boardEmpty" hidden></p>
+          <a href="/stats">Toate statisticile</a>
+        </div>
+        <div class="today">
+          <h2>Provocările de azi</h2>
+          <ul id="challengeList"></ul>
+          <p id="profileLine"></p>
+          <button id="profileBtn" class="solid" type="button">Profilul tău</button>
+        </div>
+      </section>
+
+      <section id="faq" class="band faq-band" aria-labelledby="faqTitle">
+        <h2 id="faqTitle">Întrebări</h2>
+        <div>
+          <details><summary>Este gratuit? Am nevoie de cont?</summary><p>Este gratuit, fără reclame și fără înregistrare. Alegi un nume și joci.</p></details>
+          <details><summary>Cum joc cu prietenii?</summary><p>Apasă „Joacă cu prietenii”. Primești o cameră privată și un link; cine îl deschide intră la tine. Oricine are linkul poate intra, așa că trimite-l doar cui vrei.</p></details>
+          <details><summary>Merge pe telefon?</summary><p>Da, și în picioare, și pe lat. Îl poți adăuga și pe ecranul principal din meniul browserului.</p></details>
+          <details><summary>Există boți?</summary><p>Când o cameră e goală intră până la trei boți, ca să poți începe oricând. Pleacă pe măsură ce vin oameni, nu apar în clasament și sunt marcați în lista de jucători.</p></details>
+          <details><summary>Ce date păstrați despre mine?</summary><p>Rezultatele meciurilor se salvează sub numele ales de tine. Nivelul, aspectul și provocările rămân în acest browser.</p></details>
+        </div>
+        <footer>
+          <a href="/docs">Ghidul jocului (engleză)</a>
+          <a href="/stats">Statistici</a>
+          <a href="https://github.com/Alexandru2984/vix" rel="noopener">Cod sursă</a>
+          <button id="installBtn" class="link" type="button" hidden>Instalează jocul</button>
+        </footer>
+      </section>
+    </main>
+
+    <div id="hud" hidden>
+      <section id="scoreboard" class="scoreboard" aria-label="Tabela de marcaj">
+        <div class="side"><b id="leftValue">0</b><span id="leftLabel"></span></div>
+        <div class="clock"><b id="clock">3:00</b><span id="modeLabel"></span></div>
+        <div class="side"><b id="rightValue">–</b><span id="rightLabel"></span></div>
+      </section>
+      <p id="banner" class="banner" role="status" aria-live="polite"></p>
+      <p id="coach" class="coach" hidden></p>
+      <ol id="standings" class="standings" aria-label="Clasamentul rundei"></ol>
+      <canvas id="minimap" class="minimap" width="280" height="168" aria-hidden="true"></canvas>
+      <div class="tools">
+        <button id="menuBtn" type="button" aria-label="Meniu"><svg aria-hidden="true"><use href="#i-menu"></use></svg></button>
+        <button id="chatBtn" type="button" aria-label="Chat" aria-expanded="false"><svg aria-hidden="true"><use href="#i-chat"></use></svg><i id="chatBadge" hidden></i></button>
+        <button id="emoteBtn" type="button" aria-label="Reacții" aria-expanded="false"><svg aria-hidden="true"><use href="#i-smile"></use></svg></button>
+      </div>
+      <div id="emotes" class="emotes" hidden></div>
+      <ul id="feed" class="feed" aria-label="Evenimente"></ul>
+      <section id="chat" class="chat" aria-label="Chat">
+        <ul id="chatLog" tabindex="0" aria-label="Mesaje"></ul>
+        <form id="chatForm" autocomplete="off">
+          <input id="chatInput" maxlength="220" placeholder="Scrie ceva" aria-label="Mesaj" enterkeyhint="send">
+          <button type="submit">Trimite</button>
+        </form>
+      </section>
+      <div id="stick" class="stick" aria-hidden="true"><div id="knob"></div></div>
+      <div id="abilities" class="abilities" role="group" aria-label="Abilități">
+        <button id="dashBtn" data-ability="dash" type="button"><svg aria-hidden="true"><use href="#i-dash"></use></svg><span>Salt</span><kbd>Space</kbd></button>
+        <button id="shieldBtn" data-ability="shield" type="button"><svg aria-hidden="true"><use href="#i-shield"></use></svg><span>Scut</span><kbd>Shift</kbd></button>
+        <button id="magnetBtn" data-ability="magnet" type="button"><svg aria-hidden="true"><use href="#i-magnet"></use></svg><span>Magnet</span><kbd>E</kbd></button>
+      </div>
+      <div id="spectatorBar" class="spectator" hidden>
+        <span id="spectatorLabel" role="status"></span>
+        <button id="spectatorNext" type="button">Următorul jucător</button>
+        <button id="spectatorJoin" type="button">Intră în meci</button>
+        <button id="spectatorLeave" type="button">Ieși</button>
+      </div>
+      <section id="results" class="results" aria-labelledby="resultsTitle" hidden>
+        <h2 id="resultsTitle"></h2>
+        <p id="resultsYou"></p>
+        <ol id="resultsRows"></ol>
+        <ul id="resultsAwards"></ul>
+        <h3 id="voteTitle">Votează terenul următor</h3>
+        <div id="voteOptions" class="votes"></div>
+        <div class="results-actions">
+          <button id="shareBtn" class="solid" type="button">Distribuie rezultatul</button>
+          <button id="resultsHide" class="link" type="button">Ascunde</button>
+        </div>
+      </section>
+      <p id="connection" class="connection" role="alert" hidden></p>
+    </div>
+
+    <dialog id="menuDialog" aria-labelledby="menuTitle">
+      <h2 id="menuTitle">Meniu</h2>
+      <p id="menuRoom"></p>
+      <div class="menu-grid">
+        <button id="inviteBtn" class="solid" type="button">Invită prieteni</button>
+        <button id="leaveBtn" class="solid leave" type="button">Părăsește meciul</button>
+        <label class="volume">Sunet <input id="volumeInput" type="range" min="0" max="1" step="0.05"></label>
+        <label class="switch"><input id="effectsInput" type="checkbox"> Efecte vizuale</label>
+        <button id="fullscreenBtn" class="link" type="button">Ecran complet</button>
+        <button class="link" type="button" data-open="profileDialog">Profilul tău</button>
+      </div>
+      <button class="close" type="button" data-close>Închide</button>
+    </dialog>
+
+    <dialog id="profileDialog" aria-labelledby="profileTitle">
+      <h2 id="profileTitle"></h2>
+      <div class="xp" role="img" id="xpBar"><i></i></div>
+      <p id="xpText"></p>
+      <h3>Culoare</h3>
+      <div id="colorPicker" class="swatches" role="radiogroup" aria-label="Culoare"></div>
+      <h3>Model</h3>
+      <div id="skinPicker" class="skins" role="radiogroup" aria-label="Model"></div>
+      <h3>Realizări</h3>
+      <ul id="achievementList" class="achievements"></ul>
+      <p class="note">Profilul tău este salvat în acest browser.</p>
+      <button class="close" type="button" data-close>Închide</button>
+    </dialog>
+
+    <p id="toast" class="toast" role="status" aria-live="polite"></p>
+    <noscript><p class="noscript">VixArena are nevoie de JavaScript ca să funcționeze.</p></noscript>
+  </body>
+</html>

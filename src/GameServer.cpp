@@ -600,6 +600,19 @@ namespace arena
         {"protocolVersion", protocolVersion},
         {"serverTimeMs", unixTimeMs()},
         {"features", nlohmann::json::array({std::string(protocolFeatureSnapshotDelta)})},
+        // What a client needs to predict its own movement between snapshots.
+        {"rules", {
+                      {"playerRadius", World::playerRadius},
+                      {"speed", playerSpeed_},
+                      {"boostMultiplier", speedBoostMultiplier_},
+                      {"frostMultiplier", frostMultiplier_},
+                      {"crownMultiplier", crownHolderMultiplier_},
+                      {"magnetRadius", magnetRadius_},
+                      {"dashDistance", dashDistance_},
+                      {"dashCooldownMs", dashCooldownMs_},
+                      {"shieldCooldownMs", shieldCooldownMs_},
+                      {"magnetCooldownMs", magnetCooldownMs_},
+                  }},
         {"maps", nlohmann::json::array()}};
     for (const World &world : World::maps())
     {

@@ -1,9 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="VixArena maskable icon">
-  <rect width="512" height="512" fill="#090b10"/>
-  <circle cx="256" cy="256" r="214" fill="#10151b" stroke="#2a3544" stroke-width="12"/>
-  <path d="M126 184h260M126 256h260M126 328h260M184 126v260M256 126v260M328 126v260" stroke="#1d2a35" stroke-width="7"/>
-  <circle cx="206" cy="238" r="42" fill="#66ccff"/>
-  <circle cx="316" cy="290" r="38" fill="#7af59b"/>
-  <circle cx="366" cy="180" r="20" fill="#ffcc66"/>
-  <path d="M184 406h144" stroke="#66ccff" stroke-width="18" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="VixArena">
+  <rect width="512" height="512" rx="0" fill="#2b3ff2"/>
+  <g transform="translate(256 256) scale(0.74) translate(-256 -256)">
+    <path d="M86 226v56a170 150 0 0 0 340 0v-56z" fill="#8a2f29"/>
+    <circle cx="256" cy="226" r="170" fill="#ff5a4e" stroke="#fff" stroke-width="30"/>
+    <path d="M282 96 176 246h66l-20 110 116-154h-70z" fill="#fff"/>
+    <circle cx="398" cy="392" r="66" fill="#dcff3c" stroke="#2b3ff2" stroke-width="16"/>
+    <path d="M364 342c26 28 26 72 0 100M432 342c-26 28-26 72 0 100" fill="none" stroke="#7d9a00" stroke-width="12"/>
+  </g>
 </svg>

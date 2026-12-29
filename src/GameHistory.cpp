@@ -161,10 +161,16 @@ namespace arena
     std::vector<nlohmann::json> participants;
     participants.reserve(players_.size());
     const MatchRecord dbRecord = matchRecordLocked(room, endedAt, roomCode);
+    // Idle tabs would otherwise add rows every three minutes, forever.
+    if (std::all_of(dbRecord.participants.begin(), dbRecord.participants.end(), [](const auto &participant)
+                    { return participant.bot; }))
+    {
+      return;
+    }
 
     for (const auto &[_, player] : players_)
     {
-      if (player.roomCode != roomCode)
+      if (player.roomCode != roomCode || (!player.bot && !player.playedRound()))
       {
         continue;
       }
@@ -230,11 +236,7 @@ namespace arena
       matchHistory_.pop_back();
     }
 
-    // Idle tabs would otherwise add rows every three minutes, forever.
-    const bool played = std::any_of(players_.begin(), players_.end(), [&roomCode](const auto &entry)
-                                    { return !entry.second.bot && entry.second.roomCode == roomCode &&
-                                             (entry.second.roundOrbPickups > 0 || entry.second.roundAbilitiesUsed > 0); });
-    if (played && persistence_ && persistence_->enabled())
+    if (persistence_ && persistence_->enabled())
     {
       persistence_->enqueueMatch(dbRecord);
     }
@@ -289,7 +291,7 @@ namespace arena
 
     for (const auto &[_, player] : players_)
     {
-      if (player.roomCode != roomCode)
+      if (player.roomCode != roomCode || (!player.bot && !player.playedRound()))
       {
         continue;
       }

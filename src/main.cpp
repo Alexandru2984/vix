@@ -292,6 +292,10 @@ namespace
       return "image/png";
     if (ext == ".svg")
       return "image/svg+xml";
+    if (ext == ".woff2")
+      return "font/woff2";
+    if (ext == ".webmanifest")
+      return "application/manifest+json; charset=utf-8";
     return "application/octet-stream";
   }
 
@@ -915,6 +919,10 @@ namespace
       {
         path /= "stats.html";
       }
+      else if (target == "/ro")
+      {
+        path /= "ro.html";
+      }
       else
       {
         const std::filesystem::path relative = std::filesystem::path(target.substr(1)).lexically_normal();
@@ -929,6 +937,13 @@ namespace
       std::error_code ec;
       if (!std::filesystem::exists(path, ec))
       {
+        const auto accept = req_.find(http::field::accept);
+        std::string page;
+        if (accept != req_.end() && accept->value().find("text/html") != std::string_view::npos && readFile(publicRoot / "404.html", page))
+        {
+          res = makeResponse(req_, http::status::not_found, std::move(page), "text/html; charset=utf-8");
+          return;
+        }
         res = makeResponse(req_, http::status::not_found, "not found", "text/plain; charset=utf-8");
         return;
       }
@@ -949,7 +964,11 @@ namespace
         return;
       }
 
-      const std::string cacheControl = target == "/" || target == "/docs" || target == "/stats" || target == "/sw.js" || target == "/manifest.json" ? "no-store" : "public, max-age=300";
+      // Pages, scripts and styles form one release: always revalidate them (a
+      // 304 when unchanged) so that a deploy never mixes old and new modules.
+      const auto extension = path.extension();
+      const bool media = extension == ".woff2" || extension == ".png" || extension == ".svg";
+      const std::string cacheControl = media ? "public, max-age=86400" : "no-cache";
       const std::string etag = staticFileEtag(path, size);
       if (!etag.empty())
       {
