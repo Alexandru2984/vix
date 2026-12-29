@@ -4,6 +4,13 @@ import { drawMinimap } from "./render.js";
 import { local, readJson } from "./storage.js";
 
 export const modeNames = { rush: "Rush", crown: "Crown", teams: "Teams" };
+export const eventNames = { ice: "Ice", gold: "Gold", turbo: "Turbo" };
+export const eventRules = {
+  ice: "Weekend: frozen court, you slide",
+  gold: "Weekend: golden stars everywhere",
+  turbo: "Weekend: your dash recharges twice as fast"
+};
+export const eventSummaries = { ice: "a frozen court", gold: "golden stars everywhere", turbo: "a dash that is ready twice as fast" };
 export const teamNames = ["Coral", "Sky"];
 export const emotes = [["hi", "Hi!"], ["gg", "GG"], ["nice", "Nice!"], ["oops", "Oops"], ["help", "Help!"], ["catch", "Catch me!"]];
 const awardNames = { collector: "Most balls", thief: "Most steals", crown: "Longest reign", zone: "Zone keeper" };
@@ -68,13 +75,13 @@ export class Hud {
     } else if (document.activeElement === $("chatInput")) $("chatInput").blur();
   }
 
-  announce(text, tone = "") {
+  announce(text, tone = "", ms = 2600) {
     const banner = $("banner");
     clearTimeout(this.bannerTimer);
     setText(banner, text);
     banner.dataset.tone = tone;
     banner.classList.toggle("shown", Boolean(text));
-    if (text) this.bannerTimer = setTimeout(() => banner.classList.remove("shown"), 2600);
+    if (text) this.bannerTimer = setTimeout(() => banner.classList.remove("shown"), ms);
   }
 
   coach(text) {
@@ -118,20 +125,27 @@ export class Hud {
     setText($("clock"), formatTime(round.secondsRemaining));
     $("scoreboard").classList.toggle("urgent", round.phase === "active" && round.secondsRemaining <= 10);
     $("scoreboard").classList.toggle("frenzy", Boolean(round.frenzy));
-    setText($("modeLabel"), t(modeNames[round.mode]));
-    $("scoreboard").classList.toggle("teams", Boolean(round.teams));
-    if (round.teams) {
+    // The round that has just ended keeps its label until the next one starts.
+    const run = (round.phase === "intermission" && match.state.results?.run) || round.run;
+    const target = run?.target;
+    // On a shared court only the own score counts, also in a team round.
+    const teams = target ? null : round.teams;
+    const extra = round.event ? t(eventNames[round.event]) : run?.day ? t(run.official ? "Daily" : "Practice") : "";
+    setText($("modeLabel"), [t(modeNames[round.mode]), extra].filter(Boolean).join(" · "));
+    $("scoreboard").classList.toggle("teams", Boolean(teams));
+    if (teams) {
       for (const [index, side] of ["left", "right"].entries()) {
-        setText($(`${side}Value`), formatNumber(round.teams[index]));
+        setText($(`${side}Value`), formatNumber(teams[index]));
         setText($(`${side}Label`), t(teamNames[index]) + (me?.team === index ? ` · ${t("you")}` : ""));
       }
     } else {
       const rank = players.findIndex((player) => player.id === match.id) + 1;
       setText($("leftValue"), me ? formatNumber(me.score) : "–");
       setText($("leftLabel"), t("points"));
-      setText($("rightValue"), rank ? ordinal(rank) : "–");
-      setText($("rightLabel"), t("of {n}", { n: players.length }));
+      setText($("rightValue"), target ? formatNumber(target.score) : rank ? ordinal(rank) : "–");
+      setText($("rightLabel"), target ? t("to beat") : t("of {n}", { n: players.length }));
     }
+    $("scoreboard").classList.toggle("beaten", Boolean(target && me?.score > target.score));
 
     const shown = players.slice(0, 5);
     if (me && !shown.includes(me)) shown.push(me);
@@ -151,7 +165,7 @@ export class Hud {
     for (const name of abilityNames) {
       const button = $(`${name}Btn`);
       const left = me?.abilities[`${name}CooldownMs`] || 0;
-      const share = Math.min(1, left / match.rules[`${name}CooldownMs`]).toFixed(2);
+      const share = Math.min(1, left / match.cooldown(name)).toFixed(2);
       if (button.dataset.share !== share) {
         button.dataset.share = share;
         button.style.setProperty("--cool", share);
@@ -181,22 +195,30 @@ export class Hud {
       }));
     }
     for (const button of $("voteOptions").children) setText(button.lastElementChild, t("{n} votes", { n: round.votes[button.dataset.map] || 0 }));
-    setText($("voteTitle"), `${t("Vote for the next court")} · ${round.secondsRemaining} s`);
+    setText($("voteTitle"), round.run ? t("Next round in {n} s", { n: round.secondsRemaining }) : `${t("Vote for the next court")} · ${round.secondsRemaining} s`);
   }
 
   showResults(match, summary) {
     const { results, round } = match.state;
     if (!results) return;
-    const { standings, awards } = results;
+    const { standings, awards, run } = results;
     const mine = standings.find((row) => row.id === match.id);
     const winner = round.lastWinner;
     let title = t("It’s a draw");
     if (mine?.winner) title = t(winner.team === undefined ? "You win!" : "Your team wins!");
     else if (winner.team !== undefined || winner.id) title = t("{name} wins", { name: winner.team === undefined ? winner.name : t(winner.name) });
+    const beaten = Boolean(mine && run?.target && mine.score > run.target.score);
+    if (mine && run?.target) {
+      const { name } = run.target;
+      if (name === mine.name) title = t(beaten ? "You beat your own score!" : "Your best still stands");
+      else title = beaten ? t("You beat {name}!", { name }) : t("{name} is still ahead", { name });
+    }
     setText($("resultsTitle"), title);
-    $("results").classList.toggle("won", Boolean(mine?.winner));
+    $("results").classList.toggle("won", run?.target ? beaten : Boolean(mine?.winner));
 
-    const you = mine ? [t("You finished {rank} with {n} points", { rank: ordinal(standings.indexOf(mine) + 1), n: formatNumber(mine.score) })] : [];
+    const ranked = mine && run?.rank;
+    const you = ranked ? [t("{n} points: {rank} of {total} today", { n: formatNumber(mine.score), rank: ordinal(run.rank), total: formatNumber(run.players) })]
+      : mine ? [t("You finished {rank} with {n} points", { rank: ordinal(standings.indexOf(mine) + 1), n: formatNumber(mine.score) })] : [];
     if (summary) {
       you.push(t("+{n} XP", { n: summary.xp }));
       if (summary.newBest) you.push(t("New personal best"));
@@ -213,6 +235,7 @@ export class Hud {
     }));
     $("resultsAwards").replaceChildren(...awards.map((award) => el("li", {}, el("span", { text: t(awardNames[award.key]) }), el("b", { text: award.name }), el("em", { text: formatNumber(award.value) }))));
     $("shareBtn").hidden = !mine;
+    $("replayBtn").hidden = !run;
     this.toggleChat(false);
     this.toggleEmotes(false);
     $("results").hidden = false;

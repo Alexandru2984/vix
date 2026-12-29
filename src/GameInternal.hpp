@@ -102,6 +102,12 @@ namespace arena::detail
     return 0;
   }
 
+  inline std::string jsonString(const nlohmann::json &object, const char *key)
+  {
+    const auto it = object.find(key);
+    return it != object.end() && it->is_string() ? it->get<std::string>() : std::string{};
+  }
+
   inline int jsonInt(const nlohmann::json &object, const char *key)
   {
     if (!object.contains(key) || !object.at(key).is_number_integer())

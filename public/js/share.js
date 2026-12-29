@@ -1,9 +1,9 @@
-// Draws the round result as an image and hands it to the system share sheet,
-// or downloads it where sharing files is not supported.
-import { ordinal, t } from "./i18n.js";
+// Hands links to the system share sheet, results together with an image, and
+// copies them where the browser cannot share.
+import { t } from "./i18n.js";
 import { ball, crownPath, ink, puckSprite, themeFor } from "./theme.js";
 
-function draw({ name, score, rank, total, won, color, skin, mode, map }) {
+function draw({ name, score, place, won, color, skin, mode, map }) {
   const canvas = document.createElement("canvas");
   canvas.width = 1080;
   canvas.height = 1080;
@@ -42,33 +42,35 @@ function draw({ name, score, rank, total, won, color, skin, mode, map }) {
   context.font = "800 62px Archivo, Arial, sans-serif";
   context.fillText(name, 92, 800, 890);
   context.font = "600 46px Archivo, Arial, sans-serif";
-  context.fillText(`${mode} · ${ordinal(rank)} ${t("of {n}", { n: total })}`, 92, 872, 890);
+  context.fillText(`${mode} · ${place}`, 92, 872, 890);
   context.font = "700 46px Archivo, Arial, sans-serif";
   context.fillText(location.host, 92, 972);
   return canvas;
 }
 
-// Resolves to a message for the player, or null when they closed the sheet.
+async function copy(link, done) {
+  try {
+    await navigator.clipboard.writeText(link);
+    return done;
+  } catch {
+    return t("Copy this link: {link}", { link });
+  }
+}
+
+// Both resolve to a message for the player, or null when they closed the sheet.
 export async function shareResult(result, link) {
-  const canvas = draw(result);
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-  if (!blob) return t("Sharing did not work in this browser");
-  const file = new File([blob], "vixarena.png", { type: "image/png" });
-  const text = t("I scored {n} points. Beat that!", { n: result.score });
-  if (navigator.canShare?.({ files: [file] })) {
+  const picture = (parts) => [new File(parts, "vixarena.png", { type: "image/png" })];
+  // Drawing takes a moment, so it happens only where the image can be used.
+  if (navigator.canShare?.({ files: picture([]) })) {
     try {
-      await navigator.share({ files: [file], text, url: link });
+      const files = picture([await new Promise((resolve) => draw(result).toBlob(resolve, "image/png"))]);
+      await navigator.share({ files, text: t("I scored {n} points. Beat that!", { n: result.score }), url: link });
       return null;
     } catch (error) {
       if (error.name === "AbortError") return null;
     }
   }
-  const anchor = document.createElement("a");
-  anchor.href = URL.createObjectURL(blob);
-  anchor.download = file.name;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(anchor.href), 10_000);
-  return t("Result saved as an image");
+  return copy(link, t("Challenge link copied. Send it to a friend."));
 }
 
 export async function shareLink(link) {
@@ -80,10 +82,5 @@ export async function shareLink(link) {
       if (error.name === "AbortError") return null;
     }
   }
-  try {
-    await navigator.clipboard.writeText(link);
-    return t("Invite link copied");
-  } catch {
-    return t("Copy this link: {link}", { link });
-  }
+  return copy(link, t("Invite link copied"));
 }

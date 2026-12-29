@@ -1,7 +1,9 @@
+import { t } from "./i18n.js";
 import { ball, crownPath, ink, puckSprite, shade, starPath, teamColors, themeFor } from "./theme.js";
 
 const TAU = Math.PI * 2;
 const blockHeight = 16;
+const styleNames = { collector: "Collector", thief: "Thief", guardian: "Guardian", hunter: "Hunter" };
 const font = (weight, size) => `${weight} ${size}px Archivo, "Arial Narrow", Arial, sans-serif`;
 const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
 
@@ -24,7 +26,7 @@ function roundRect(context, x, y, w, h, r) {
 }
 
 // Everything that never moves, painted once per map and zoom level.
-function paintCourt(map, scale) {
+function paintCourt(map, scale, event) {
   const canvas = document.createElement("canvas");
   canvas.width = Math.ceil(map.width * scale);
   canvas.height = Math.ceil(map.height * scale);
@@ -76,6 +78,19 @@ function paintCourt(map, scale) {
     context.lineTo(x, h / 2 + 170);
   }
   context.stroke();
+
+  if (event === "ice") {
+    context.fillStyle = "rgba(190,242,255,0.7)";
+    context.fillRect(0, 0, w, h);
+    context.strokeStyle = "rgba(255,255,255,0.7)";
+    context.lineWidth = 2.5;
+    for (let i = 0; i < 150; i++) {
+      const turn = random() * TAU;
+      context.beginPath();
+      context.arc(random() * w, random() * h, 60 + random() * 240, turn, turn + 0.25 + random() * 0.6);
+      context.stroke();
+    }
+  }
 
   for (const [i, o] of map.obstacles.entries()) {
     context.fillStyle = "rgba(10,6,40,0.28)";
@@ -208,7 +223,8 @@ export class Renderer {
     context.setTransform(ratio * zoom, 0, 0, ratio * zoom, -left * ratio * zoom, -top * ratio * zoom);
 
     const scale = Math.min(ratio * zoom, 1.5);
-    if (this.court?.map !== map || Math.abs(this.court.scale - scale) > 0.01) this.court = { map, scale, image: paintCourt(map, scale) };
+    const event = view.round?.event;
+    if (this.court?.map !== map || this.court.event !== event || Math.abs(this.court.scale - scale) > 0.01) this.court = { map, event, scale, image: paintCourt(map, scale, event) };
     context.drawImage(this.court.image, 0, 0, map.width, map.height);
 
     if (view.zone) this.drawZone(view, now);
@@ -497,6 +513,10 @@ export class Renderer {
     context.textBaseline = "alphabetic";
     context.font = font(player.me ? 800 : 650, size);
     if (player.name) this.outlined(player.name, player.x, player.y + 34 + size * 0.8, player.team !== undefined ? shade(teamColors[player.team], 0.55) : "#ffffff", 5);
+    if (styleNames[player.style]) {
+      context.font = font(600, size * 0.8);
+      this.outlined(t(styleNames[player.style]), player.x, player.y + 34 + size * 1.7, "#cfcbe6", 4);
+    }
     const emote = this.emotes.get(player.id);
     if (!emote) return;
     if (now > emote.until) { this.emotes.delete(player.id); return; }

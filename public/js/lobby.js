@@ -1,5 +1,7 @@
 import { $, el, setText } from "./dom.js";
+import { eventSummaries, modeNames } from "./hud.js";
 import { formatNumber, lang, t } from "./i18n.js";
+import { changeCode, dailyResult, formatCode, isReserved, parseCode, playerCode, reserveName } from "./player.js";
 import { achievements, skinLevels } from "./progress.js";
 import { local, session } from "./storage.js";
 import { colors, puckSprite, skins } from "./theme.js";
@@ -25,6 +27,20 @@ export function roomLink(room) {
   return link.href;
 }
 
+export function challengeLink(id) {
+  const link = new URL(location.pathname, location.origin);
+  link.searchParams.set("challenge", id);
+  return link.href;
+}
+
+const nameErrors = {
+  "name reserved": "This name belongs to somebody else. Choose another one.",
+  "name cannot be reserved": "This name cannot be reserved. Choose another one.",
+  "too many reserved names": "You cannot reserve more names today. A code holds three at most.",
+  "reservations unavailable": "Names cannot be reserved right now. Try again later."
+};
+const hiddenCode = "•••••-•••••-•••••-•••••";
+
 export class Lobby {
   constructor({ progress, onPlay }) {
     this.progress = progress;
@@ -49,6 +65,16 @@ export class Lobby {
       onPlay({ room: newRoomCode(), mode: this.mode, invited: true });
     });
     $("inviteCancel").addEventListener("click", () => this.setInvite(null));
+    $("reserveBtn").addEventListener("click", () => this.reserve());
+    $("codeShow").addEventListener("click", () => this.showCode($("codeText").textContent === hiddenCode));
+    $("codeCopy").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(formatCode(playerCode()));
+        setText($("codeState"), t("Player code copied"));
+      } catch { this.showCode(true); }
+    });
+    $("codeForm").addEventListener("submit", (event) => { event.preventDefault(); this.useCode(); });
+    $("profileDialog").addEventListener("close", () => { this.showCode(false); setText($("codeState"), ""); });
     for (const button of document.querySelectorAll("[data-period]")) button.addEventListener("click", () => this.loadBoard(button.dataset.period));
     for (const id of ["lookBtn", "profileBtn"]) $(id).addEventListener("click", () => document.dispatchEvent(new CustomEvent("vix:open", { detail: "profileDialog" })));
 
@@ -65,19 +91,47 @@ export class Lobby {
   selectMode(mode) { $("playPanel").elements.mode.value = mode; }
 
   readLocation() {
-    const room = sanitizeRoom(new URLSearchParams(location.search).get("room"));
+    const query = new URLSearchParams(location.search);
+    const room = sanitizeRoom(query.get("room"));
     const mode = officialMode(room);
     if (mode) this.selectMode(mode);
-    this.setInvite(room && !mode ? room : null);
+    if (query.has("challenge")) this.openChallenge(query.get("challenge"));
+    else this.setInvite(room && !mode ? { room } : null);
   }
 
-  setInvite(room) {
-    this.invite = room;
-    $("inviteNote").hidden = !room;
-    $("modePicker").hidden = Boolean(room);
-    setText($("inviteCode"), room || "");
-    setText($("playBtn"), t(room ? "Join room" : "Play"));
-    if (!room && location.search) history.replaceState(null, "", location.pathname);
+  // What a link leads to: { room } or { challenge }.
+  setInvite(invite) {
+    this.invite = invite;
+    $("inviteNote").hidden = !invite;
+    $("modePicker").hidden = Boolean(invite);
+    setText($("inviteText"), t(invite?.challenge ? "A friend challenges you on their court." : "You are joining room"));
+    setText($("inviteCode"), invite?.room || "");
+    setText($("playBtn"), this.playLabel);
+    if (!invite && location.search) history.replaceState(null, "", location.pathname);
+  }
+
+  get playLabel() { return t(this.invite?.challenge ? "Accept" : this.invite ? "Join room" : "Play"); }
+
+  // The form works at once; the details follow.
+  async openChallenge(id) {
+    const invite = { challenge: id };
+    this.setInvite(invite);
+    let details = null;
+    try {
+      const response = await fetch(`/api/challenge?id=${encodeURIComponent(id)}`);
+      if (response.status === 404) details = { expired: true };
+      else if (response.ok) details = await response.json();
+    } catch { /* the general text stays */ }
+    if (this.invite !== invite || !details) return;
+    if (details.expired) {
+      this.setInvite(null);
+      this.error(t("This challenge has expired. Try the one of the day."));
+      return;
+    }
+    setText($("inviteText"), t("{name} scored {n} points here. Same court, same bots: your turn.", { name: details.name, n: formatNumber(details.score) }));
+    // The link of a daily result opens the challenge of that day.
+    const counts = details.today && dailyResult().day !== details.day;
+    setText($("inviteCode"), [t(modeNames[details.mode]), t(details.mapName), counts && t("Your first round counts")].filter(Boolean).join(" · "));
   }
 
   remember() {
@@ -87,12 +141,14 @@ export class Lobby {
 
   play(spectate) {
     this.remember();
-    this.onPlay({ room: this.invite || officialRooms[this.mode], mode: this.mode, spectate });
+    const { room, challenge } = this.invite || {};
+    if (challenge && !spectate) this.onPlay({ challenge });
+    else this.onPlay({ room: room || officialRooms[this.mode], mode: this.mode, spectate });
   }
 
   busy(text) {
-    for (const id of ["playBtn", "friendsBtn", "watchBtn"]) $(id).disabled = Boolean(text);
-    setText($("playBtn"), text || t(this.invite ? "Join room" : "Play"));
+    for (const id of ["playBtn", "friendsBtn", "watchBtn", "dailyBtn", "dailyPlay"]) $(id).disabled = Boolean(text);
+    setText($("playBtn"), text || this.playLabel);
   }
 
   error(message) {
@@ -104,11 +160,14 @@ export class Lobby {
     try {
       const response = await fetch("/api/rooms");
       if (!response.ok) return;
-      const { rooms } = await response.json();
+      const { rooms, event } = await response.json();
       for (const room of rooms) {
         const label = room.code && document.querySelector(`[data-online="${CSS.escape(room.code)}"]`);
         if (label) setText(label, room.humans ? t("{n} online", { n: room.humans }) : t("vs bots"));
       }
+      $("eventNote").hidden = !event;
+      $("eventNote").classList.toggle("active", Boolean(event?.active));
+      if (event) setText($("eventNote"), t(event.active ? "This weekend: {rule}" : "From Saturday: {rule}", { rule: t(eventSummaries[event.id]) }));
     } catch { /* counts are optional */ }
   }
 
@@ -189,7 +248,50 @@ export class Lobby {
       input.disabled = !unlocked;
       setText(note, unlocked ? t(skin) : t("Unlocks at level {n}", { n: skinLevels[skin] }));
     }
+    this.renderName();
     this.renderLook();
+  }
+
+  renderName(message = "") {
+    const { name } = this;
+    const reserved = Boolean(name) && isReserved(name);
+    const state = !name ? t("Enter a name on the first page to reserve it.")
+      : reserved ? t("{name} is reserved for you.", { name }) : t("{name} is not reserved. Anybody can play under it.", { name });
+    setText($("nameState"), message || state);
+    $("reserveBtn").hidden = !name || reserved;
+    setText($("reserveBtn"), t("Reserve {name}", { name }));
+  }
+
+  async reserve() {
+    const button = $("reserveBtn");
+    button.disabled = true;
+    try {
+      await reserveName(this.name);
+      this.remember();
+      this.error("");
+      this.renderName(`${t("{name} is reserved for you.", { name: this.name })} ${t("Save your player code.")}`);
+    } catch (error) {
+      const problem = nameErrors[error.message] || nameErrors["reservations unavailable"];
+      this.renderName(t(problem));
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  showCode(visible) {
+    setText($("codeText"), visible ? formatCode(playerCode()) : hiddenCode);
+    setText($("codeShow"), t(visible ? "Hide" : "Show"));
+  }
+
+  useCode() {
+    const code = parseCode($("codeInput").value);
+    setText($("codeState"), t(code ? "This browser now uses that code." : "This is not a player code. It has 20 letters and digits."));
+    if (!code) return;
+    changeCode(code);
+    this.error("");
+    $("codeInput").value = "";
+    this.showCode(false);
+    this.renderName();
   }
 
   // Romanian visitors get the Romanian page once; an explicit choice sticks.

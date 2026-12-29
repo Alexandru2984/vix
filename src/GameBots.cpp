@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -68,15 +69,30 @@ namespace arena
 
   Player GameServer::spawnBotLocked(std::chrono::steady_clock::time_point now, const std::string &roomCode)
   {
-    const RoomState &room = roomStateLocked(roomCode);
-    const auto [x, y] = worldFor(room).randomSpawn(rng_);
+    RoomState &room = roomStateLocked(roomCode);
+    const auto [x, y] = worldFor(room).randomSpawn(room.rng);
     const std::uint64_t n = nextBotNumber_++;
 
     Player bot;
     bot.id = "bot-" + std::to_string(n);
-    bot.name = uniqueNameLocked(std::string(botNames[n % botNames.size()]), roomCode, n);
+    std::size_t name = room.rng() % botNames.size();
+    for (std::size_t tried = 0; tried < botNames.size() && nameTakenLocked(std::string(botNames[name]), roomCode); ++tried)
+    {
+      name = (name + 1) % botNames.size();
+    }
+    bot.name = uniqueNameLocked(std::string(botNames[name]), roomCode, n);
+    // Fill the line-up from the front with whichever style is missing most.
+    std::array<int, botStyles.size()> styles{};
+    for (const auto &[_, other] : players_)
+    {
+      if (other.bot && other.roomCode == roomCode)
+        ++styles[static_cast<std::size_t>(other.botStyle)];
+    }
+    const auto lineup = botLineup(room.mode);
+    bot.botStyle = *std::min_element(lineup.begin(), lineup.end(), [&styles](BotStyle a, BotStyle b)
+                                     { return styles[static_cast<std::size_t>(a)] < styles[static_cast<std::size_t>(b)]; });
     bot.team = room.mode == GameMode::Teams ? balancedTeamLocked(roomCode, true) : -1;
-    bot.color = bot.team >= 0 ? std::string(teamColors[static_cast<std::size_t>(bot.team)]) : randomColor();
+    bot.color = bot.team >= 0 ? std::string(teamColors[static_cast<std::size_t>(bot.team)]) : randomColor(room.rng);
     bot.roomCode = roomCode;
     bot.bot = true;
     bot.x = bot.botTargetX = bot.botLastX = x;
@@ -89,19 +105,73 @@ namespace arena
     return bot;
   }
 
+  const Player *GameServer::richestRivalLocked(const Player &bot) const
+  {
+    const Player *richest = nullptr;
+    for (const auto &[_, other] : players_)
+    {
+      if (&other != &bot && other.roomCode == bot.roomCode && !other.detached() && other.score > 0 &&
+          (bot.team < 0 || other.team != bot.team) && (richest == nullptr || other.score > richest->score))
+      {
+        richest = &other;
+      }
+    }
+    return richest;
+  }
+
+  void GameServer::adaptBotsLocked(RoomState &room, const std::string &roomCode, std::chrono::steady_clock::time_point now)
+  {
+    // On a shared court everybody meets the same bots.
+    if (now < room.botLevelCheckAt || room.run)
+    {
+      return;
+    }
+    room.botLevelCheckAt = now + std::chrono::seconds(botLevelCheckSeconds_);
+
+    int human = -1;
+    int bot = -1;
+    for (const auto &[_, player] : players_)
+    {
+      // Someone who only watches from an open tab says nothing about skill.
+      if (player.roomCode == roomCode && !player.detached() && (player.bot || player.playedRound()))
+      {
+        int &best = player.bot ? bot : human;
+        best = std::max(best, player.score);
+      }
+    }
+    if (human < 0 || bot < 0)
+    {
+      return;
+    }
+    if (const int level = adaptedBotLevel(room.botLevel, human, bot); level != room.botLevel)
+    {
+      addEventLocked(roomCode, {.type = level > room.botLevel ? "bots_up" : "bots_down",
+                                .text = level > room.botLevel ? "The bots play harder now" : "The bots ease off",
+                                .value = level});
+      room.botLevel = level;
+    }
+  }
+
   void GameServer::chooseBotTargetLocked(Player &bot, std::chrono::steady_clock::time_point now)
   {
     const RoomState &room = roomStateLocked(bot.roomCode);
     const World &world = worldFor(room);
+    const BotStyleInfo &style = styleInfo(bot.botStyle);
+    const BotLevel &level = botLevels[static_cast<std::size_t>(room.botLevel)];
     std::uniform_int_distribution<int> roll(0, 99);
     std::uniform_int_distribution<int> delay(550, 1500);
-    bot.nextBotDecisionAt = now + std::chrono::milliseconds(delay(rng_));
+    bot.nextBotDecisionAt = now + std::chrono::milliseconds(static_cast<int>(delay(rng_) * level.patience));
+    bot.botHolding = false;
 
+    const auto aim = [&bot](double x, double y)
+    {
+      bot.botTargetX = x;
+      bot.botTargetY = y;
+    };
     const auto wander = [&]
     {
       const auto [x, y] = world.randomSpawn(rng_);
-      bot.botTargetX = x;
-      bot.botTargetY = y;
+      aim(x, y);
     };
 
     if (room.crownHolder == bot.id)
@@ -109,36 +179,55 @@ namespace arena
       wander();
       return;
     }
-    if (room.mode == GameMode::Crown && roll(rng_) < 55)
+    if (room.mode == GameMode::Crown && roll(rng_) < style.crown)
     {
       const auto holder = players_.find(room.crownHolder);
-      bot.botTargetX = holder == players_.end() ? room.crownX : holder->second.x;
-      bot.botTargetY = holder == players_.end() ? room.crownY : holder->second.y;
+      if (holder == players_.end())
+        aim(room.crownX, room.crownY);
+      else
+        aim(holder->second.x, holder->second.y);
       bot.nextBotDecisionAt = now + std::chrono::milliseconds(350);
       return;
     }
 
-    const int mode = roll(rng_);
-    if (!room.orbs.empty() && mode < 66)
+    int choice = roll(rng_);
+    const auto chosen = [&choice](int share)
     {
+      choice -= share;
+      return choice < 0;
+    };
+    if (chosen(style.orbs))
+    {
+      if (roll(rng_) < level.mistakes)
+      {
+        std::uniform_int_distribution<std::size_t> any(0, room.orbs.size() - 1);
+        const Orb &orb = room.orbs[any(rng_)];
+        aim(orb.x, orb.y);
+        return;
+      }
       // Value per distance, so a golden orb is worth crossing the court for.
       const auto best = std::max_element(room.orbs.begin(), room.orbs.end(), [&bot](const Orb &a, const Orb &b)
                                          { return a.value / (80.0 + std::sqrt(distanceSq(bot.x, bot.y, a.x, a.y))) <
                                                   b.value / (80.0 + std::sqrt(distanceSq(bot.x, bot.y, b.x, b.y))); });
-      bot.botTargetX = best->x;
-      bot.botTargetY = best->y;
+      aim(best->x, best->y);
     }
-    else if (!room.powerups.empty() && mode < 82)
+    else if (chosen(style.powerups))
     {
       std::uniform_int_distribution<std::size_t> dist(0, room.powerups.size() - 1);
       const auto &powerup = room.powerups[dist(rng_)];
-      bot.botTargetX = powerup.x;
-      bot.botTargetY = powerup.y;
+      aim(powerup.x, powerup.y);
     }
-    else if (room.mode != GameMode::Crown && mode < 94)
+    else if (const Player *rival = richestRivalLocked(bot); chosen(style.rivals) && rival != nullptr)
     {
-      bot.botTargetX = room.zoneX;
-      bot.botTargetY = room.zoneY;
+      aim(rival->x, rival->y);
+      bot.nextBotDecisionAt = now + std::chrono::milliseconds(350);
+    }
+    else if (chosen(style.zone) && room.mode != GameMode::Crown)
+    {
+      std::uniform_real_distribution<double> spread(-controlZoneRadius_ * 0.5, controlZoneRadius_ * 0.5);
+      aim(room.zoneX + spread(rng_), room.zoneY + spread(rng_));
+      bot.botHolding = true;
+      bot.nextBotDecisionAt += std::chrono::milliseconds(2500);
     }
     else
     {
@@ -188,8 +277,9 @@ namespace arena
     }
     const double len = std::max(0.001, std::sqrt(dx * dx + dy * dy));
     bot.input.analog = true;
-    bot.input.ax = dx / len;
-    bot.input.ay = dy / len;
+    const double pace = botLevels[static_cast<std::size_t>(room.botLevel)].pace;
+    bot.input.ax = dx / len * pace;
+    bot.input.ay = dy / len * pace;
   }
 
   void GameServer::updateBotsLocked(std::chrono::steady_clock::time_point now)
@@ -207,27 +297,42 @@ namespace arena
         continue;
       }
       const double dist = std::sqrt(distanceSq(bot.botTargetX, bot.botTargetY, bot.x, bot.y));
-      if (dist < 36.0 || now >= bot.nextBotDecisionAt)
+      if ((dist < 36.0 && !bot.botHolding) || now >= bot.nextBotDecisionAt)
       {
         chooseBotTargetLocked(bot, now);
       }
       steerBotLocked(bot, room, now);
 
+      const BotLevel &level = botLevels[static_cast<std::size_t>(room.botLevel)];
+      std::uniform_int_distribution<int> roll(0, 99);
+      const auto inReach = [&](const Player &other)
+      {
+        return &other != &bot && other.roomCode == bot.roomCode && !other.detached() &&
+               (bot.team < 0 || other.team != bot.team) && distanceSq(bot.x, bot.y, other.x, other.y) < 150.0 * 150.0;
+      };
+      // Worth protecting: the crown, or enough points to be robbed of.
+      if (now >= bot.shieldReadyAt && (room.crownHolder == bot.id || bot.score >= 60) && roll(rng_) < level.shield &&
+          std::any_of(players_.begin(), players_.end(), [&](const auto &entry)
+                      { return inReach(entry.second) && now >= entry.second.dashReadyAt; }))
+      {
+        bot.shieldUntil = now + std::chrono::milliseconds(shieldDurationMs_);
+        bot.shieldReadyAt = now + std::chrono::milliseconds(shieldCooldownMs_ + 900);
+        ++bot.roundAbilitiesUsed;
+      }
       if (now >= bot.dashReadyAt)
       {
+        const auto worth = [&](const Player &other)
+        { return room.crownHolder == other.id ? std::numeric_limits<int>::max() : other.score; };
         const Player *rival = nullptr;
         for (const auto &[_id, other] : players_)
         {
-          const double range = distanceSq(bot.x, bot.y, other.x, other.y);
-          if (&other != &bot && other.roomCode == bot.roomCode && !other.detached() && range < 150.0 * 150.0 &&
-              (bot.team < 0 || other.team != bot.team) && (other.score > 0 || room.crownHolder == other.id))
+          if (inReach(other) && worth(other) > (rival ? worth(*rival) : 0))
           {
             rival = &other;
-            break;
           }
         }
-        std::uniform_int_distribution<int> roll(0, 99);
-        const bool attack = rival != nullptr && roll(rng_) < (room.crownHolder == rival->id ? 12 : 4);
+        const bool eager = rival != nullptr && (room.crownHolder == rival->id || bot.botStyle == BotStyle::Thief);
+        const bool attack = rival != nullptr && roll(rng_) < level.attack * (eager ? 3 : 1);
         if (attack)
         {
           bot.facingX = rival->x - bot.x;
@@ -235,7 +340,7 @@ namespace arena
         }
         if (attack || (dist > 380.0 && roll(rng_) < 5))
         {
-          bot.dashReadyAt = now + std::chrono::milliseconds(dashCooldownMs_ + 700);
+          bot.dashReadyAt = now + std::chrono::milliseconds((room.event == WeeklyEvent::Turbo ? turboDashCooldownMs_ : dashCooldownMs_) + 700);
           applyDashLocked(bot, now);
           ++bot.roundAbilitiesUsed;
         }

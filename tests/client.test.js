@@ -14,6 +14,7 @@ const { Match } = await import("../public/js/match.js");
 const { Progress, achievements, challengesFor, dayKey, levelFor } = await import("../public/js/progress.js");
 const { formatTime, ordinal, t } = await import("../public/js/i18n.js");
 const storage = await import("../public/js/storage.js");
+const { changeCode, dailyResult, formatCode, isReserved, parseCode, playerCode, saveDailyResult } = await import("../public/js/player.js");
 
 const rules = { playerRadius: 22, speed: 235, boostMultiplier: 1.4, frostMultiplier: 0.6, crownMultiplier: 0.9, magnetRadius: 260, dashDistance: 160, dashCooldownMs: 2600, shieldCooldownMs: 10000, magnetCooldownMs: 12000 };
 const map = { id: "center", width: 2000, height: 1200, obstacles: [{ x: 300, y: 100, w: 100, h: 200 }] };
@@ -45,6 +46,21 @@ test("movement stops at walls, slides along them and respects the court", () => 
   assert.equal(movePlayer({ x: 23, y: 600 }, { x: -1, y: 0 }, 1, map, moving).x, 22);
   const diagonal = movePlayer({ x: 1000, y: 600 }, { x: 1, y: 1 }, 1, map, moving);
   assert.ok(Math.abs(Math.hypot(diagonal.x - 1000, diagonal.y - 600) - 235) < 1e-6);
+});
+
+test("on ice the velocity follows the input slowly and walls stop it", () => {
+  const ice = { speed: 235, radius: 22, phasing: false, grip: 2.4 };
+  const puck = { x: 1000, y: 600 };
+  for (let i = 0; i < 20; i++) movePlayer(puck, { x: 1, y: 0 }, 0.05, map, ice);
+  assert.ok(puck.vx > 200 && puck.vx < 235, `one second gets close to full speed, got ${puck.vx}`);
+  const turning = puck.x;
+  movePlayer(puck, { x: -1, y: 0 }, 0.05, map, ice);
+  assert.ok(puck.x > turning, "a turn starts with a slide");
+  for (const seconds of [1 / 60, 1 / 20]) {
+    const still = movePlayer({ x: 1000, y: 600, vx: 235, vy: 0 }, { x: 0, y: 0 }, seconds, map, ice);
+    assert.ok(Math.abs(still.vx - 235 * Math.exp(-2.4 * seconds)) < 1e-9, "the slide does not depend on the frame rate");
+  }
+  assert.equal(movePlayer({ x: 277, y: 150, vx: 235, vy: 0 }, { x: 1, y: 0 }, 0.05, map, ice).vx, 0);
 });
 
 test("a dash ends in front of a wall and passes it with a shield", () => {
@@ -183,4 +199,35 @@ test("text helpers fill placeholders and format numbers", () => {
   assert.equal(t("{name} stole {n} from {target}", { name: "A", n: 0 }), "A stole 0 from {target}");
   assert.deepEqual([1, 2, 3, 4, 11, 21].map(ordinal), ["1st", "2nd", "3rd", "4th", "11th", "21st"]);
   assert.deepEqual([formatTime(180), formatTime(5.9), formatTime(-3), formatTime(undefined)], ["3:00", "0:05", "0:00", "0:00"]);
+});
+
+test("the player code is created once and accepts what people type", () => {
+  const code = playerCode();
+  assert.match(code, /^[0-9A-HJKMNP-TV-Z]{20}$/);
+  assert.equal(playerCode(), code);
+  assert.match(formatCode(code), /^\w{5}-\w{5}-\w{5}-\w{5}$/);
+  assert.equal(parseCode(` ${formatCode(code).toLowerCase()} `), code);
+  assert.equal(parseCode("oooooiiiiilllll00000"), "00000111111111100000");
+  for (const wrong of [null, "", "7KQ2M", `${code}0`, `${code.slice(1)}U`]) assert.equal(parseCode(wrong), null);
+});
+
+test("another code forgets the names of the previous one", () => {
+  storage.local.setItem("vix.names", JSON.stringify(["Ana-Maria"]));
+  assert.ok(isReserved("ana maria") && !isReserved("Ana") && !isReserved(""));
+  changeCode(playerCode());
+  assert.ok(isReserved("Ana-Maria"));
+  changeCode("0".repeat(20));
+  assert.equal(playerCode(), "0".repeat(20));
+  assert.ok(!isReserved("Ana-Maria"));
+});
+
+test("practice and older days do not replace today's result", () => {
+  assert.deepEqual(dailyResult(), {});
+  saveDailyResult({ day: "2026-12-30" });
+  saveDailyResult({ day: "2026-12-30", id: "abc", score: 40 });
+  saveDailyResult({ day: "2026-12-30" });
+  saveDailyResult({ day: "2026-12-29" });
+  assert.deepEqual(dailyResult(), { day: "2026-12-30", id: "abc", score: 40 });
+  saveDailyResult({ day: "2026-12-31" });
+  assert.deepEqual(dailyResult(), { day: "2026-12-31" });
 });

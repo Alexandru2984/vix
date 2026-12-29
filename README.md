@@ -7,8 +7,11 @@ VixArena is a free multiplayer browser game with three-minute rounds, playable a
 - **Modes:** Rush (free for all with a moving zone), Crown (hold the crown for points) and Teams (Coral against Sky). Each has a permanent public room.
 - **Courts:** four maps. Players vote for the next one between rounds.
 - **Moves:** dash, shield and magnet, plus speed, double-points and freeze power-ups, combos, a golden star and a double-points finish.
+- **Daily challenge:** one court per day, the same for everybody, against bots. The first round counts for the board of the day, the rest is practice.
+- **Beat my score:** every finished round can be sent as a link that opens the same court with the score to beat.
+- **Reserved names:** a name can be kept with a secret player code that stays in the browser. There are no accounts.
 - **Friends:** private rooms with an unguessable code and a share link, chat, emotes and spectating.
-- **Progress:** levels, unlockable patterns, twelve achievements and three daily challenges. All of it stays in the player's browser and is separate from the server leaderboard.
+- **Progress:** levels, unlockable patterns, twelve achievements and three goals a day. All of it stays in the player's browser and is separate from the server leaderboard.
 - **Bots** fill quiet rooms up to four players. They are marked in the standings and never enter the leaderboard.
 - **Everywhere:** keyboard, touch, gamepad; portrait and landscape phones; English and Romanian; installable as an app.
 
@@ -16,8 +19,8 @@ VixArena is a free multiplayer browser game with three-minute rounds, playable a
 
 | Path | Contents |
 | --- | --- |
-| `src/` | Server. `GameServer.cpp` handles sessions and messages, `GameSimulation.cpp` the rules, `GameBots.cpp` the bots, `GameSnapshots.cpp` state for clients, `GameHistory.cpp` and `Persistence.cpp` results, `main.cpp` HTTP and configuration. |
-| `public/js/` | Client modules. `match.js` predicts and interpolates, `render.js` draws, `hud.js` and `lobby.js` own the interface, `progress.js` the personal profile. |
+| `src/` | Server. `GameServer.cpp` handles sessions and messages, `GameSimulation.cpp` the rules, `GameBots.cpp` the bots, `GameChallenges.cpp` the daily challenge, shared scores and reserved names, `GameSnapshots.cpp` state for clients, `GameHistory.cpp`, `Records.cpp` and `Persistence.cpp` what is remembered, `main.cpp` HTTP and configuration. |
+| `public/js/` | Client modules. `match.js` predicts and interpolates, `render.js` draws, `hud.js`, `lobby.js` and `daily.js` own the interface, `player.js` the player code, `progress.js` the personal profile. |
 | `public/ro.html` | Generated from `public/index.html` and `scripts/pages.ro.json` by `node scripts/build_pages.mjs`. |
 | `migrations/` | Forward-only PostgreSQL migrations. |
 | `tests/`, `e2e/`, `scripts/*_regression.mjs` | Unit, browser and live protocol tests. |
@@ -139,6 +142,7 @@ DATABASE_URL=postgresql:///vix_arena
 RUN_DATABASE_MIGRATIONS=true
 ROUND_SECONDS=180
 INTERMISSION_SECONDS=12
+WEEKLY_EVENT=auto
 RESUME_GRACE_SECONDS=45
 MAX_PLAYERS_PER_ROOM=64
 MAX_ACTIVE_ROOMS=128

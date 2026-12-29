@@ -19,7 +19,7 @@ env:
   CMAKE_GENERATOR: Ninja
   SERVER_PACKAGES: >-
     build-essential ca-certificates cmake curl libboost-system-dev libpqxx-dev
-    ninja-build nlohmann-json3-dev pkg-config postgresql ripgrep
+    libssl-dev ninja-build nlohmann-json3-dev pkg-config postgresql ripgrep
 
 jobs:
   server:
@@ -57,6 +57,8 @@ jobs:
         run: |
           node scripts/gameplay_regression.mjs
           TEST_DATABASE_URL="host=/var/run/postgresql dbname=vix_test" node scripts/gameplay_regression.mjs
+          node scripts/features_regression.mjs
+          TEST_DATABASE_URL="host=/var/run/postgresql dbname=vix_test" node scripts/features_regression.mjs
       - name: PostgreSQL startup recovery
         run: sudo env BUILD_DIR=build-ci ./scripts/test_postgres_recovery.sh
       - name: Load check
@@ -162,6 +164,7 @@ jobs:
         run: |
           node scripts/security_regression.mjs
           node scripts/gameplay_regression.mjs
+          node scripts/features_regression.mjs
 
   container:
     name: Container image

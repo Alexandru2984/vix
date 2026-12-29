@@ -23,6 +23,7 @@
 #include "GameRules.hpp"
 #include "Player.hpp"
 #include "Persistence.hpp"
+#include "Records.hpp"
 #include "World.hpp"
 
 namespace arena
@@ -51,6 +52,8 @@ namespace arena
       bool runDatabaseMigrations{true};
       int roundSeconds{180};
       int intermissionSeconds{12};
+      // "auto" follows the calendar; "off" or an event id overrides it.
+      std::string weeklyEvent{"off"};
     };
 
     explicit GameServer(std::filesystem::path dataDir = {}, std::string databaseUrl = {}, std::filesystem::path migrationsDir = {});
@@ -74,6 +77,9 @@ namespace arena
     [[nodiscard]] nlohmann::json roomsJson() const;
     [[nodiscard]] nlohmann::json leaderboardJson(const std::string &roomCode = {}, int days = 0) const;
     [[nodiscard]] nlohmann::json matchesJson(const std::string &roomCode = {}) const;
+    // `scoreId` adds the place of that official result.
+    [[nodiscard]] nlohmann::json dailyJson(const std::string &scoreId = {}) const;
+    [[nodiscard]] std::optional<nlohmann::json> challengeJson(const std::string &id) const;
     [[nodiscard]] std::string metricsText() const;
 
     [[nodiscard]] int tickRateTarget() const noexcept { return tickRateTarget_; }
@@ -122,8 +128,25 @@ namespace arena
       int value{0};
     };
 
+    // A room for one person on a court that others play as well.
+    struct RunState
+    {
+      std::string seed;
+      GameMode mode{GameMode::Rush};
+      std::size_t map{0};
+      // Whether the current round is somebody's one attempt of the day.
+      bool official{false};
+      // Opened through a link: the target stays the score behind it.
+      bool linked{false};
+      std::string targetName;
+      int targetScore{0};
+    };
+
     struct RoomState
     {
+      // Decides everything that is placed on the court, so that rooms with the
+      // same seed look the same. Bots think with the shared generator.
+      std::mt19937 rng;
       std::string roundId;
       // Budget identity of the client whose join created a private room.
       std::string ownerKey;
@@ -147,6 +170,8 @@ namespace arena
 
       GameMode mode{GameMode::Rush};
       std::size_t map{0};
+      std::optional<WeeklyEvent> event;
+      std::optional<RunState> run;
       double zoneX{controlZoneX_};
       double zoneY{controlZoneY_};
       std::chrono::steady_clock::time_point zoneMovesAt;
@@ -156,6 +181,8 @@ namespace arena
       double crownY{0.0};
       // Empty while the crown lies on the floor.
       std::string crownHolder;
+      int botLevel{normalBotLevel};
+      std::chrono::steady_clock::time_point botLevelCheckAt;
       // Points of players who left, so quitting cannot hurt a team.
       std::array<int, 2> teamCarry{};
       std::vector<std::string> voteOptions;
@@ -246,7 +273,8 @@ namespace arena
     bool evictOldestDetachedLocked(const std::string &roomCode);
     bool evictAbandonedRoomLocked(const std::string &ownerKey = {});
     [[nodiscard]] std::string roomAdmissionErrorLocked(const std::string &roomCode, const std::string &ownerKey);
-    [[nodiscard]] std::string uniqueNameLocked(const std::string &requested, const std::string &roomCode, std::uint64_t number) const;
+    [[nodiscard]] bool nameTakenLocked(const std::string &name, const std::string &roomCode) const;
+    [[nodiscard]] std::string uniqueNameLocked(const std::string &requested, const std::string &roomCode, std::uint64_t number, const std::string &owner = {}) const;
     void closeIdleSessionsLocked(std::chrono::steady_clock::time_point now);
     void dispatchMessage(ClientConnection *session, const std::string &payload);
     [[nodiscard]] nlohmann::json cachedQuery(const std::string &key, const std::function<nlohmann::json()> &query) const;
@@ -257,6 +285,20 @@ namespace arena
     void handleResync(ClientConnection *session);
     void handleEmote(ClientConnection *session, const nlohmann::json &message);
     void handleVote(ClientConnection *session, const nlohmann::json &message);
+    void handleShare(ClientConnection *session);
+    void handleReplay(ClientConnection *session);
+    void handleReserveName(ClientConnection *session, const nlohmann::json &message);
+    [[nodiscard]] static bool isRunRoom(const std::string &roomCode);
+    [[nodiscard]] static std::string makeRunRoomCode();
+    // "daily" or the id of a shared score.
+    [[nodiscard]] std::optional<RunState> findRunLocked(const std::string &challenge) const;
+    // Puts the room back to the first moment of its court.
+    void beginRunRoundLocked(RoomState &room, const std::string &owner);
+    void finishRunLocked(RoomState &room, Player &player);
+    void finishRunRoundLocked(RoomState &room, const std::string &roomCode);
+    [[nodiscard]] std::string recordScoreLocked(const RoomState &room, const Player &player, const std::string &seed, const std::string &day);
+    [[nodiscard]] nlohmann::json runJsonLocked(const RunState &run) const;
+    void mergeStoredRecordsLocked();
     [[nodiscard]] Player *sessionPlayerLocked(ClientConnection *session);
     [[nodiscard]] bool consumeMessageToken(ClientConnection *session);
     [[nodiscard]] bool recordInvalidMessage(ClientConnection *session);
@@ -269,6 +311,9 @@ namespace arena
     void updateBotsLocked(std::chrono::steady_clock::time_point now);
     [[nodiscard]] Player spawnBotLocked(std::chrono::steady_clock::time_point now, const std::string &roomCode);
     void chooseBotTargetLocked(Player &bot, std::chrono::steady_clock::time_point now);
+    // Moves the room's bots one level towards the strength of its best human.
+    void adaptBotsLocked(RoomState &room, const std::string &roomCode, std::chrono::steady_clock::time_point now);
+    [[nodiscard]] const Player *richestRivalLocked(const Player &bot) const;
     [[nodiscard]] std::size_t humanCountLocked() const;
     [[nodiscard]] std::size_t spectatorCountLocked(const std::string &roomCode) const;
     [[nodiscard]] std::size_t botCountLocked() const;
@@ -300,6 +345,7 @@ namespace arena
     void handleCrownLocked(RoomState &room, const std::string &roomCode, double dt);
     void dropCrownLocked(RoomState &room);
     void updateRoomFeaturesLocked(RoomState &room, const std::string &roomCode, std::chrono::steady_clock::time_point now);
+    [[nodiscard]] std::optional<WeeklyEvent> currentEvent() const;
     void resetRoomObjectsLocked(RoomState &room, std::chrono::steady_clock::time_point now);
     void collectOrbLocked(RoomState &room, Player &player, const Orb &orb, std::chrono::steady_clock::time_point now);
     void applyPowerupLocked(Player &player, const Powerup &powerup, std::chrono::steady_clock::time_point now);
@@ -349,7 +395,7 @@ namespace arena
     [[nodiscard]] double wsMessageBurstForIpLocked(const std::string &ip) const;
     [[nodiscard]] double wsMessageRefillForIpLocked(const std::string &ip) const;
 
-    [[nodiscard]] std::string randomColor();
+    [[nodiscard]] static std::string randomColor(std::mt19937 &rng);
     [[nodiscard]] static std::string makeResumeToken();
     void detachPlayerLocked(Player &player, std::chrono::steady_clock::time_point now);
     [[nodiscard]] Orb spawnOrbLocked(RoomState &room);
@@ -367,6 +413,13 @@ namespace arena
     std::unordered_map<std::string, RoomState> rooms_;
     std::unordered_map<std::string, LeaderboardEntry> leaderboard_;
     std::deque<nlohmann::json> matchHistory_;
+    NameBook names_;
+    ScoreBook scores_;
+    // False until the database has delivered what it knows.
+    bool recordsReady_{true};
+    DailyQuota nameQuota_{20};
+    DailyQuota attemptQuota_{60};
+    DailyQuota shareQuota_{200};
     std::mt19937 rng_;
     std::filesystem::path dataDir_;
     std::filesystem::path stateFile_;
@@ -408,6 +461,10 @@ namespace arena
     static constexpr int tickRateTarget_{20};
     static constexpr std::size_t targetPlayersWithBots_{4};
     static constexpr std::size_t maxBots_{3};
+    static constexpr std::size_t maxRunsPerIp_{8};
+    // Longer than a normal intermission: there is a result to look at and share.
+    static constexpr int runIntermissionFactor_{3};
+    static constexpr int botLevelCheckSeconds_{30};
     static constexpr int orbQuestGoal_{3};
     static constexpr int orbQuestReward_{20};
     static constexpr double playerSpeed_{235.0};
@@ -445,6 +502,13 @@ namespace arena
     static constexpr int frenzySeconds_{30};
     static constexpr int goldenOrbValue_{40};
     static constexpr int goldenOrbIntervalSeconds_{40};
+    // Gold event: more stars, worth less each.
+    static constexpr std::ptrdiff_t goldRushOrbs_{8};
+    static constexpr int goldRushValue_{20};
+    static constexpr int goldRushIntervalSeconds_{1};
+    static constexpr int turboDashCooldownMs_{1300};
+    // How quickly a player on ice takes up a new direction, per second.
+    static constexpr double iceGrip_{2.4};
     static constexpr int zoneMoveSeconds_{45};
     static constexpr int comboWindowMs_{2500};
     static constexpr int comboMaxBonus_{5};
@@ -458,7 +522,8 @@ namespace arena
     static constexpr double crownPickupRadius_{16.0};
     static constexpr std::size_t tickDurationSampleLimit_{512};
     static constexpr std::size_t matchHistoryLimit_{50};
-    static constexpr std::uintmax_t maxPersistentStateBytes_{1024 * 1024};
+    static constexpr std::uintmax_t maxPersistentStateBytes_{4 * 1024 * 1024};
+    static constexpr std::size_t maxPersistentRecords_{2000};
     static constexpr std::size_t maxPersistentLeaderboardEntries_{500};
 
     std::atomic<std::uint64_t> totalMessagesReceived_{0};

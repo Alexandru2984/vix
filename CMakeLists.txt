@@ -35,6 +35,7 @@ endif()
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 find_package(PostgreSQL REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(PkgConfig REQUIRED)
 
 pkg_check_modules(LIBPQXX REQUIRED libpqxx)
@@ -63,12 +64,14 @@ include(CTest)
 
 set(ARENA_CORE_SOURCES
   src/GameBots.cpp
+  src/GameChallenges.cpp
   src/GameHistory.cpp
   src/GameReports.cpp
   src/GameServer.cpp
   src/GameSimulation.cpp
   src/GameSnapshots.cpp
   src/Persistence.cpp
+  src/Records.cpp
   src/World.cpp
   src/Protocol.cpp
   src/Validation.cpp
@@ -77,7 +80,7 @@ set(ARENA_CORE_SOURCES
 
 add_library(vix-arena-core STATIC ${ARENA_CORE_SOURCES})
 target_include_directories(vix-arena-core PUBLIC src)
-target_link_libraries(vix-arena-core PUBLIC ${VIX_BOOST_TARGET} nlohmann_json::nlohmann_json Threads::Threads ${VIX_LIBPQXX_TARGET})
+target_link_libraries(vix-arena-core PUBLIC ${VIX_BOOST_TARGET} nlohmann_json::nlohmann_json Threads::Threads ${VIX_LIBPQXX_TARGET} OpenSSL::Crypto)
 
 target_precompile_headers(vix-arena-core PRIVATE
   <nlohmann/json.hpp> <algorithm> <chrono> <functional> <memory> <mutex> <random> <string> <unordered_map> <vector>)
@@ -92,7 +95,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 if(BUILD_TESTING)
-  add_executable(vix-arena-tests tests/unit_tests.cpp)
+  add_executable(vix-arena-tests tests/unit_tests.cpp tests/challenge_tests.cpp)
   target_link_libraries(vix-arena-tests PRIVATE vix-arena-core)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(vix-arena-tests PRIVATE -Wall -Wextra -Wpedantic)

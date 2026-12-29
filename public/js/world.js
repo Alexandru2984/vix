@@ -34,13 +34,21 @@ export function collides(map, x, y, radius) {
 const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
 
 // Mirrors the server: each axis moves on its own and stops at obstacles.
-export function movePlayer(position, input, seconds, map, { speed, radius, phasing }) {
+// `grip` is only set on ice, where the velocity follows the input slowly.
+export function movePlayer(position, input, seconds, map, { speed, radius, phasing, grip }) {
   const length = Math.hypot(input.x, input.y);
-  const scale = (length > 1 ? 1 / length : 1) * speed * seconds;
-  const x = clamp(position.x + input.x * scale, radius, map.width - radius);
+  const scale = (length > 1 ? 1 / length : 1) * speed;
+  const share = grip ? 1 - Math.exp(-grip * seconds) : 1;
+  const { vx = 0, vy = 0 } = position;
+  position.vx = vx + (input.x * scale - vx) * share;
+  position.vy = vy + (input.y * scale - vy) * share;
+  const aimed = { x: position.x + position.vx * seconds, y: position.y + position.vy * seconds };
+  const x = clamp(aimed.x, radius, map.width - radius);
   if (phasing || !collides(map, x, position.y, radius)) position.x = x;
-  const y = clamp(position.y + input.y * scale, radius, map.height - radius);
+  const y = clamp(aimed.y, radius, map.height - radius);
   if (phasing || !collides(map, position.x, y, radius)) position.y = y;
+  if (position.x !== aimed.x) position.vx = 0;
+  if (position.y !== aimed.y) position.vy = 0;
   return position;
 }
 

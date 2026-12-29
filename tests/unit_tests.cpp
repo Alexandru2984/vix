@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -25,83 +26,12 @@
 #include "Utils.hpp"
 #include "Validation.hpp"
 #include "World.hpp"
+#include "support.hpp"
+
+using namespace arena::testing;
 
 namespace
 {
-  struct TestFailure : std::runtime_error
-  {
-    using std::runtime_error::runtime_error;
-  };
-
-  int testsRun = 0;
-
-  void require(bool condition, std::string_view message)
-  {
-    if (!condition)
-    {
-      throw TestFailure(std::string(message));
-    }
-  }
-
-  template <typename L, typename R>
-  void requireEq(const L &left, const R &right, std::string_view message)
-  {
-    if (!(left == right))
-    {
-      throw TestFailure(std::string(message));
-    }
-  }
-
-  void run(std::string_view name, void (*fn)())
-  {
-    ++testsRun;
-    try
-    {
-      fn();
-      std::cout << "ok - " << name << '\n';
-    }
-    catch (const std::exception &e)
-    {
-      std::cerr << "not ok - " << name << ": " << e.what() << '\n';
-      throw;
-    }
-  }
-
-  struct CapturedClient
-  {
-    std::shared_ptr<arena::ClientConnection> connection{std::make_shared<arena::ClientConnection>()};
-    // The simulation thread delivers here too; a deque keeps earlier messages in place.
-    mutable std::mutex mutex;
-    std::deque<nlohmann::json> messages;
-    std::atomic<bool> closed{false};
-
-    CapturedClient()
-    {
-      connection->send = [this](const std::string &payload)
-      {
-        const std::lock_guard lock(mutex);
-        messages.push_back(nlohmann::json::parse(payload));
-      };
-      connection->close = [this](const std::string &)
-      {
-        closed = true;
-      };
-    }
-
-    [[nodiscard]] bool sawType(const std::string &type) const
-    {
-      return firstType(type) != nullptr;
-    }
-
-    [[nodiscard]] const nlohmann::json *firstType(const std::string &type) const
-    {
-      const std::lock_guard lock(mutex);
-      const auto it = std::find_if(messages.begin(), messages.end(), [&](const nlohmann::json &message)
-                                   { return message.value("type", "") == type; });
-      return it == messages.end() ? nullptr : &*it;
-    }
-  };
-
   void validationCleansAndCapsText()
   {
     requireEq(arena::sanitizeDisplayName("  Alice\t\nBob  "), std::string("Alice Bob"), "display name whitespace should collapse");
@@ -451,6 +381,63 @@ namespace
     require(!arena::listContains(arena::emotes, "") && arena::listContains(arena::emotes, "gg"), "emotes are matched exactly");
     for (const auto name : arena::botNames)
       requireEq(arena::sanitizeDisplayName(std::string(name)), std::string(name), "bot names are valid display names");
+  }
+
+  void weekendEventsFollowTheCalendar()
+  {
+    using namespace std::chrono;
+    const auto at = [](year_month_day day, int hour)
+    { return system_clock::time_point(sys_days(day)) + hours(hour); };
+    const auto friday = arena::eventWindow(at(2027y / January / 1, 23));
+    require(!friday.active(at(2027y / January / 1, 23)), "Friday evening is not the weekend yet");
+    requireEq(friday.startsAt, sys_days(2027y / January / 2), "the next event starts on Saturday");
+    for (const int hour : {0, 24, 47})
+    {
+      const auto window = arena::eventWindow(at(2027y / January / 2, hour));
+      require(window.active(at(2027y / January / 2, hour)) && window.event == friday.event && window.startsAt == friday.startsAt, "one event lasts the whole weekend");
+    }
+    const auto monday = arena::eventWindow(at(2027y / January / 4, 0));
+    require(!monday.active(at(2027y / January / 4, 0)), "Monday is a normal day");
+    std::set<arena::WeeklyEvent> seen;
+    for (int week = 0; week < 3; ++week)
+      seen.insert(arena::eventWindow(at(2027y / January / 2, week * 7 * 24)).event);
+    requireEq(seen.size(), arena::weeklyEvents.size(), "every event gets its turn");
+    require(!arena::eventFromId("auto") && arena::eventFromId("gold") == arena::WeeklyEvent::Gold, "event ids are a closed list");
+  }
+
+  void botsCoverEveryStyleAndAdapt()
+  {
+    requireEq(arena::adaptedBotLevel(1, 200, 100), 2, "a dominant player meets harder bots");
+    requireEq(arena::adaptedBotLevel(1, 100, 200), 0, "a struggling player meets easier bots");
+    requireEq(arena::adaptedBotLevel(1, 120, 100), 1, "a close match changes nothing");
+    requireEq(arena::adaptedBotLevel(2, 900, 0), 2, "the hardest level is the last");
+    requireEq(arena::adaptedBotLevel(0, 0, 900), 0, "the easiest level is the first");
+    for (const auto &style : arena::botStyles)
+    {
+      require(style.orbs + style.powerups + style.zone + style.rivals <= 100, "decision shares fit in a hundred");
+    }
+
+    for (const std::string mode : {"rush", "crown"})
+    {
+      arena::GameServer server;
+      CapturedClient client;
+      require(server.onOpen(client.connection), "bot client opens");
+      server.onMessage(client.connection.get(), nlohmann::json{{"type", "join"}, {"name", "Mango"}, {"room", "bots-" + mode}, {"mode", mode}}.dump());
+      std::set<std::string> styles;
+      std::set<std::string> names;
+      require(client.sawType("snapshot"), "the first snapshot arrives with the join");
+      for (const auto &player : client.firstType("snapshot")->at("players"))
+      {
+        names.insert(player.at("name").get<std::string>());
+        requireEq(player.contains("style"), player.at("bot").get<bool>(), "only bots have a style");
+        if (player.at("bot").get<bool>())
+          styles.insert(player.at("style").get<std::string>());
+      }
+      requireEq(names.size(), std::size_t{4}, "three bots with different names keep one person company");
+      require(names.contains("Mango"), "a person keeps the name even when bots like it");
+      requireEq(styles, std::set<std::string>{"collector", "thief", mode == "crown" ? "hunter" : "guardian"}, "one bot of each style");
+      server.onClose(client.connection.get());
+    }
   }
 
   void leaderboardPeriodsFilterOldMatches()
@@ -1065,7 +1052,7 @@ namespace
     std::filesystem::create_directories(oversizedDir);
     {
       std::ofstream out(oversizedDir / "vix-arena-state.json", std::ios::binary);
-      out << std::string(2 * 1024 * 1024, ' ');
+      out << std::string(5 * 1024 * 1024, ' ');
     }
 
     arena::GameServer oversizedServer(oversizedDir);
@@ -1114,6 +1101,8 @@ int main()
     run("match history hides private room codes", matchHistoryHidesPrivateRoomCodes);
     run("every map is playable", everyMapIsPlayable);
     run("rule vocabularies are closed", ruleVocabulariesAreClosed);
+    run("weekend events follow the calendar", weekendEventsFollowTheCalendar);
+    run("bots cover every style and adapt", botsCoverEveryStyleAndAdapt);
     run("leaderboard periods filter old matches", leaderboardPeriodsFilterOldMatches);
     run("world bounds, collisions, and spawns are stable", worldBoundsCollisionsAndSpawnsAreStable);
     run("protocol serializes player safely", protocolSerializesPlayerSafely);
@@ -1132,6 +1121,7 @@ int main()
     run("game server broadcasts shutdown", gameServerBroadcastsShutdown);
     run("game server loads persistent leaderboard", gameServerLoadsPersistentLeaderboard);
     run("game server bounds persistent state", gameServerBoundsPersistentState);
+    runChallengeTests();
   }
   catch (const std::exception &)
   {

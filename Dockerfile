@@ -9,6 +9,7 @@ RUN apt-get update \
     ninja-build \
     libboost-system-dev \
     libpqxx-dev \
+    libssl-dev \
     nlohmann-json3-dev \
     pkg-config \
   && rm -rf /var/lib/apt/lists/*
@@ -26,6 +27,7 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ca-certificates \
     libpq5 \
+    libssl3t64 \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

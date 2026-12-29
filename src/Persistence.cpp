@@ -16,7 +16,10 @@ namespace arena
 {
   namespace
   {
-    constexpr std::size_t maxQueuedMatches = 128;
+    constexpr std::size_t maxQueuedWrites = 512;
+    // Names and scores can be written again safely, so an outage of a few
+    // minutes loses none of them.
+    constexpr int maxWriteFailures = 60;
     constexpr std::size_t maxMigrationFiles = 128;
     constexpr std::uintmax_t maxMigrationFileBytes = 256 * 1024;
 
@@ -95,6 +98,7 @@ namespace arena
       {
         loadSchemaVersion();
       }
+      loadRecords();
       enabled_ = true;
       std::cout << "PostgreSQL persistence enabled\n";
     }
@@ -134,7 +138,7 @@ namespace arena
         lastError_};
   }
 
-  void PersistenceStore::enqueueMatch(MatchRecord record)
+  void PersistenceStore::enqueue(std::variant<MatchRecord, NameClaim, ScoreRecord> record)
   {
     if (!configured_.load() || !worker_.joinable())
     {
@@ -143,13 +147,13 @@ namespace arena
 
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (queue_.size() >= maxQueuedMatches)
+      if (queue_.size() >= maxQueuedWrites)
       {
         ++failedWrites_;
         lastError_ = "persistence queue full";
         return;
       }
-      queue_.push_back(std::move(record));
+      queue_.push_back({std::move(record)});
     }
     cv_.notify_one();
   }
@@ -401,6 +405,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
         try
         {
           loadSchemaVersion();
+          loadRecords();
           enabled_ = true;
           setLastError("");
           std::cout << "PostgreSQL persistence recovered\n";
@@ -413,7 +418,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
           continue;
         }
       }
-      MatchRecord record;
+      PendingWrite write;
       {
         std::unique_lock<std::mutex> lock(mutex_);
         cv_.wait(lock, [&]
@@ -422,7 +427,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
         {
           break;
         }
-        record = std::move(queue_.front());
+        write = std::move(queue_.front());
         queue_.pop_front();
       }
 
@@ -436,8 +441,13 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
           {
             connection = std::make_unique<pqxx::connection>(databaseUrl_);
           }
-          saveMatch(record, *connection);
-          ++savedMatches_;
+          std::visit([&](const auto &record)
+                     { save(record, *connection); },
+                     write.record);
+          if (std::holds_alternative<MatchRecord>(write.record))
+          {
+            ++savedMatches_;
+          }
           break;
         }
         catch (const std::exception &e)
@@ -445,16 +455,23 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
           connection.reset();
           if (attempt == 1)
           {
-            ++failedWrites_;
             setLastError(e.what());
-            std::cerr << "failed to persist match: " << e.what() << '\n';
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (!std::holds_alternative<MatchRecord>(write.record) && ++write.failures < maxWriteFailures && !stopping_.load())
+            {
+              queue_.push_back(std::move(write));
+              cv_.wait_for(lock, std::chrono::seconds(5), [&] { return stopping_.load(); });
+              break;
+            }
+            ++failedWrites_;
+            std::cerr << "failed to persist a record: " << e.what() << '\n';
           }
         }
       }
     }
   }
 
-  void PersistenceStore::saveMatch(const MatchRecord &record, pqxx::connection &connection)
+  void PersistenceStore::save(const MatchRecord &record, pqxx::connection &connection)
   {
     int humanPlayers = 0;
     int botPlayers = 0;
@@ -521,6 +538,58 @@ INSERT INTO vix_match_players (
     }
 
     tx.commit();
+  }
+
+  void PersistenceStore::save(const NameClaim &claim, pqxx::connection &connection)
+  {
+    pqxx::work tx(connection);
+    tx.exec_params("INSERT INTO vix_names (name_key, name, owner) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                   nameKey(claim.name), claim.name, claim.owner);
+    tx.commit();
+  }
+
+  void PersistenceStore::save(const ScoreRecord &record, pqxx::connection &connection)
+  {
+    pqxx::work tx(connection);
+    tx.exec_params(R"sql(
+INSERT INTO vix_scores (id, seed, mode, map, name, score, daily_day, owner, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, nullif($7, '')::date, nullif($8, ''), $9::timestamptz)
+ON CONFLICT DO NOTHING
+)sql",
+                   record.id, record.seed, record.mode, record.map, record.name, record.score, record.day, record.owner, record.createdAt);
+    tx.commit();
+  }
+
+  void PersistenceStore::loadRecords()
+  {
+    StoredRecords records;
+    pqxx::connection connection(databaseUrl_);
+    pqxx::read_transaction tx(connection);
+    for (const auto &row : tx.exec_params("SELECT name, owner FROM vix_names ORDER BY claimed_at LIMIT $1", std::to_string(NameBook::maxNames)))
+    {
+      records.names.push_back({row["name"].c_str(), row["owner"].c_str()});
+    }
+    const auto scores = tx.exec_params(R"sql(
+SELECT id, seed, mode, map, name, score, coalesce(daily_day::TEXT, '') AS daily_day, coalesce(owner, '') AS owner,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+FROM (SELECT * FROM vix_scores WHERE created_at > now() - make_interval(days => $1::int) ORDER BY created_at DESC, id DESC LIMIT $2) recent
+ORDER BY recent.created_at, recent.id
+)sql",
+                                       std::to_string(ScoreBook::keepDays), std::to_string(ScoreBook::maxScores));
+    for (const auto &row : scores)
+    {
+      records.scores.push_back({row["id"].c_str(), row["seed"].c_str(), row["mode"].c_str(), row["map"].c_str(), row["name"].c_str(),
+                                row["score"].as<int>(), row["daily_day"].c_str(), row["owner"].c_str(), row["created_at"].c_str()});
+    }
+    tx.commit();
+    std::lock_guard<std::mutex> lock(mutex_);
+    records_ = std::move(records);
+  }
+
+  std::optional<StoredRecords> PersistenceStore::takeRecords()
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::exchange(records_, std::nullopt);
   }
 
   nlohmann::json PersistenceStore::participantsJson(const MatchRecord &record) const

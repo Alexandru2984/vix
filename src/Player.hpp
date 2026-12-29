@@ -6,6 +6,8 @@
 #include <memory>
 #include <string>
 
+#include "GameRules.hpp"
+
 namespace arena
 {
   struct ClientConnection : public std::enable_shared_from_this<ClientConnection>
@@ -49,6 +51,10 @@ namespace arena
     // Budget identity of the client holding this slot, kept while detached so
     // disconnected players still count against whoever created them.
     std::string ownerKey;
+    // Digest of the player code sent with the join, or empty.
+    std::string owner;
+    // Id under which this round's score can be challenged, once there is one.
+    std::string sharedScore;
     std::chrono::steady_clock::time_point disconnectedAt{};
     bool bot{false};
 
@@ -80,6 +86,9 @@ namespace arena
     double hazardCarry{0.0};
     double x{0.0};
     double y{0.0};
+    // Only used on ice, where a player keeps sliding.
+    double vx{0.0};
+    double vy{0.0};
     PlayerInput input;
     std::weak_ptr<ClientConnection> session;
     std::chrono::steady_clock::time_point lastSeen;
@@ -102,5 +111,8 @@ namespace arena
     double botLastX{0.0};
     double botLastY{0.0};
     int botStuckTicks{0};
+    BotStyle botStyle{BotStyle::Collector};
+    // Set while the bot stays in the zone instead of re-planning on arrival.
+    bool botHolding{false};
   };
 }

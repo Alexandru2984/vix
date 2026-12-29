@@ -194,6 +194,7 @@ namespace arena
         {"number", room.roundNumber},
         {"mode", modeId(room.mode)},
         {"map", worldFor(room).id()},
+        {"botLevel", room.botLevel},
         {"phase", phase},
         {"secondsRemaining", secondsRemaining},
         {"durationSeconds", limits_.roundSeconds},
@@ -210,6 +211,15 @@ namespace arena
     if (room.frenzy && !room.intermission)
     {
       round["frenzy"] = true;
+    }
+    if (room.run)
+    {
+      round["intermissionSeconds"] = limits_.intermissionSeconds * runIntermissionFactor_;
+      round["run"] = runJsonLocked(*room.run);
+    }
+    if (room.event)
+    {
+      round["event"] = eventId(*room.event);
     }
     if (room.mode == GameMode::Teams)
     {
